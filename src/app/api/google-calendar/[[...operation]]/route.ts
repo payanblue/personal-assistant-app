@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  CALENDAR_SCOPE, CalendarError, getOrCreateCalendar, listCalendarEvents, readCalendarEvent, writeCalendarEvent, type NativeEvent,
+  CALENDAR_SCOPE, CalendarError, getOrCreateCalendar, listCalendarEvents, readCalendarEvent, setCalendarEventCompletion, writeCalendarEvent, type NativeEvent,
 } from "../../../../lib/assistant-calendar";
 import { calendarKey, makePkce, sameState, seal, unseal, type CalendarSession, type OAuthState } from "../../../../lib/calendar-session";
 
@@ -158,6 +158,16 @@ export async function POST(req: NextRequest) {
   }
   const session = getSession(req, c);
   if (!session) return json({ error: "reconnect" }, 401);
+  if (body.action === "complete") {
+    if (!safeEventId(body.id) || typeof body.etag !== "string" || body.etag.length > 150 || typeof body.completed !== "boolean")
+      return json({ error: "invalid_request" }, 400);
+    try {
+      const token = await googleToken(c, { grant_type: "refresh_token", refresh_token: session.refreshToken });
+      return json(await setCalendarEventCompletion(token.access_token, session.calendarId, { id: body.id, etag: body.etag }, body.completed));
+    } catch (error) {
+      return errorResponse(error);
+    }
+  }
   if (body.action !== "save" || !isNativeEvent(body.event)) return json({ error: "invalid_request" }, 400);
   const editing = body.id !== undefined;
   if ((editing && (!safeEventId(body.id) || typeof body.etag !== "string" || body.etag.length > 150)) ||

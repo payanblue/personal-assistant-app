@@ -59,3 +59,25 @@ test("create uses stable client ID; editing patches the same record with etag an
   assert.ok(calls[1].url.endsWith("/my-calendar/events/abc"));
   assert.equal(calls[1].body.end.dateTime, "2026-12-31T16:45:00.000Z");
 });
+
+test("completion patches only private metadata; undo clears the marker without deleting the appointment", async t => {
+  const { calendarCompletedAt, setCalendarEventCompletion } = await import("../src/lib/assistant-calendar.ts");
+  const calls = [];
+  t.mock.method(globalThis,"fetch",async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({url:new URL(url),init,body});
+    return Response.json({id:"existing",summary:"회식",extendedProperties:body.extendedProperties});
+  });
+  const previous = {id:"existing",etag:'"original"'};
+  const completed = await setCalendarEventCompletion("fake","assistant-calendar",previous,true);
+  assert.ok(calendarCompletedAt(completed));
+  const undone = await setCalendarEventCompletion("fake","assistant-calendar",previous,false);
+  assert.equal(calendarCompletedAt(undone),undefined);
+  assert.equal(calls[0].url.pathname,"/calendar/v3/calendars/assistant-calendar/events/existing");
+  assert.equal(calls[0].url.searchParams.get("sendUpdates"),"none");
+  assert.equal(calls[0].init.method,"PATCH");
+  assert.equal(calls[0].init.headers["If-Match"],'"original"');
+  assert.deepEqual(Object.keys(calls[0].body),["extendedProperties"]);
+  assert.equal(Object.values(calls[1].body.extendedProperties.private)[0],null);
+  assert.equal(calls.length,2);
+});
