@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { restaurantNameMatches, roadIdentity, type RestaurantCandidate } from "../lib/restaurant-identification";
-import { CALENDAR_SCOPE, CalendarError, formatGoogleDate, getOrCreateCalendar, listCalendarEvents, readCalendarEvent, writeCalendarEvent, type GoogleEvent } from "../lib/assistant-calendar";
+import { CALENDAR_SCOPE, CalendarError, calendarWorkerIsSafe, endCalendarSession, findCalendarSession, formatGoogleDate, getOrCreateCalendar, listConnectedCalendar, readConnectedCalendarEvent, startCalendarSession, writeConnectedCalendarEvent, type CalendarConnection, type GoogleEvent } from "../lib/assistant-calendar";
 import KoreanLunarCalendar from "korean-lunar-calendar";
 import RestaurantVectorMap, { distanceKm, validMapPoint, type MapBounds, type RestaurantMapController } from "../components/restaurant-vector-map";
 
@@ -2250,7 +2250,9 @@ function WorkView({
 
 const CLOUD_CALENDAR_KEY = "my-assistant-google-calendar";
 function useAssistantCalendar() {
-  const [connection, setConnection] = useState<{ token: string; id: string } | null>(null);
+  const [connection, setConnection] = useState<CalendarConnection | null>(null);
+  const [persistentEnabled, setPersistentEnabled] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [preferred, setPreferred] = useState(() => typeof window !== "undefined" && Boolean(window.localStorage.getItem(CLOUD_CALENDAR_KEY)));
   const [connecting, setConnecting] = useState(false);
   const [status, setStatus] = useState("");
@@ -2259,6 +2261,7 @@ function useAssistantCalendar() {
   const [remote, setRemote] = useState<CalendarEvent[]>([]);
   const ids = useRef(new Map<string, number>());
   const connectingRef = useRef(false);
+  const chooseAccountRef = useRef(false);
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const fetchMonth = useCallback((date: Date) => setMonth(localDateKey(date).slice(0, 7)), []);
   const reload = useCallback(() => refresh(value => value + 1), []);
@@ -2267,8 +2270,58 @@ function useAssistantCalendar() {
     setRemote([]);
     setStatus("Google 연결이 만료됐어요. 다시 연결해 주세요.");
   }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get("calendar-connect");
+    if (result) {
+      url.searchParams.delete("calendar-connect");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    }
+    const check = () => void calendarWorkerIsSafe().then(safe => {
+      if (!safe || controller.signal.aborted) return null;
+      return findCalendarSession(controller.signal);
+    }).then(session => {
+      if (!session || controller.signal.aborted) return;
+      setPersistentEnabled(session.enabled);
+      if (session.calendarId) {
+        window.localStorage.setItem(CLOUD_CALENDAR_KEY, session.calendarId);
+        setPreferred(true);
+        setConnection({ kind: "persistent", id: session.calendarId });
+        if (result === "connected") setStatus("Google 연결을 저장했어요. 다음에 앱을 열 때 자동으로 연결돼요.");
+      } else if (result === "account") {
+        setStatus("이 기기에 연결했던 캘린더를 찾지 못했어요. 같은 Google 계정을 선택해 주세요.");
+      } else if (result) {
+        setStatus("Google 연결을 완료하지 못했어요. 권한을 확인하고 다시 연결해 주세요.");
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted && result) setStatus("저장된 Google 연결을 확인하지 못했어요.");
+    }).finally(() => {
+      if (!controller.signal.aborted) setCheckingSession(false);
+    });
+    const onControllerChange = () => check();
+    check();
+    if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+    return () => {
+      controller.abort();
+      if ("serviceWorker" in navigator) navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+    };
+  }, []);
   const connect = async () => {
-    if (connectingRef.current) return;
+    if (connectingRef.current || checkingSession) return;
+    if (persistentEnabled) {
+      connectingRef.current = true;
+      setConnecting(true);
+      try {
+        const saved = window.localStorage.getItem(CLOUD_CALENDAR_KEY) || undefined;
+        window.location.assign(await startCalendarSession(saved));
+      } catch {
+        connectingRef.current = false;
+        setConnecting(false);
+        setStatus("Google 연결을 시작하지 못했어요. 잠시 후 다시 시도해 주세요.");
+      }
+      return;
+    }
     if (!googleClientId) {
       setStatus("이 배포본에 Google 앱 인증값을 먼저 설정해야 해요.");
       return;
@@ -2295,9 +2348,10 @@ function useAssistantCalendar() {
           void getOrCreateCalendar(token, expectedId).then(id => {
             window.localStorage.setItem(CLOUD_CALENDAR_KEY, id);
             setPreferred(true);
-            setConnection({ token, id });
+            setConnection({ kind: "temporary", token, id });
             setStatus("‘나의 비서’ 전용 캘린더에 연결됐어요.");
           }).catch(error => {
+            if (error instanceof CalendarError && error.status === 404) chooseAccountRef.current = true;
             setStatus(error instanceof CalendarError && error.status === 404
               ? "이 기기에 연결한 기존 캘린더를 찾을 수 없어요. 원래 사용한 Google 계정인지 확인해 주세요."
               : error instanceof CalendarError && error.status === 409
@@ -2307,7 +2361,8 @@ function useAssistantCalendar() {
         },
       });
       if (!client) throw new Error("Google sign-in unavailable");
-      client.requestAccessToken({ prompt: "select_account" });
+      const linkedBefore = Boolean(window.localStorage.getItem(CLOUD_CALENDAR_KEY));
+      client.requestAccessToken({ prompt: linkedBefore && !chooseAccountRef.current ? "" : "select_account" });
     } catch {
       finish();
       setStatus("Google 연결 화면을 불러오지 못했어요.");
@@ -2317,7 +2372,7 @@ function useAssistantCalendar() {
     if (!connection) return;
     const controller = new AbortController();
     const months = [...new Set([localDateKey().slice(0, 7), month])];
-    void Promise.all(months.map(key => listCalendarEvents(connection.token, connection.id, key, controller.signal)))
+    void Promise.all(months.map(key => listConnectedCalendar(connection, key, controller.signal)))
       .then(results => {
         if (controller.signal.aborted) return;
         const unique = new Map(results.flat().map(item => [item.id, item]));
@@ -2362,12 +2417,20 @@ function useAssistantCalendar() {
       setStatus("Google에서 먼저 수정된 일정이에요. 새 내용을 확인한 뒤 다시 수정해 주세요.");
     } else setStatus("Google 저장을 확인하지 못했어요. 같은 화면에서 다시 시도할 수 있어요.");
   };
-  const disconnect = () => {
-    setConnection(null);
-    setRemote([]);
-    setStatus("Google 연결을 일시 해제했어요. 새 Google 일정은 다시 연결 후 저장할 수 있어요.");
+  const disconnect = async () => {
+    if (connectingRef.current) return;
+    connectingRef.current = true;
+    setConnecting(true);
+    try {
+      if (connection?.kind === "persistent") await endCalendarSession();
+      setConnection(null);
+      setRemote([]);
+      setStatus("이 브라우저의 Google 연결을 해제했어요. 새 Google 일정은 다시 연결 후 저장할 수 있어요.");
+    } catch {
+      setStatus("Google 연결 해제를 확인하지 못했어요. 다시 시도해 주세요.");
+    } finally { connectingRef.current = false; setConnecting(false); }
   };
-  return { connection, preferred, connecting, status, setStatus, connect, disconnect, reload, report, remote, fetchMonth };
+  return { connection, preferred, connecting, checkingSession, status, setStatus, connect, disconnect, reload, report, remote, fetchMonth };
 }
 
 type CalendarDraft = { title: string; date: string; time: string; content: string };
@@ -2477,7 +2540,7 @@ function CalendarView({
     );
   };
   const saveEvent = async () => {
-    if (!title.trim() || !date || (!allDay && !time) || saveGuard.current) return;
+    if (!title.trim() || !date || (!allDay && !time) || saveGuard.current || google.checkingSession) return;
     saveGuard.current = true;
     setSaving(true);
     try {
@@ -2491,15 +2554,15 @@ function CalendarView({
           google.setStatus("계속하려면 Google을 다시 연결해 주세요. 작성 내용은 그대로예요.");
           return;
         }
-        const { token, id } = google.connection;
+        const connection = google.connection;
         const previous = editBaseRef.current;
         if (previous?.recurringEventId) return;
         if (!previous && !insertIdRef.current) insertIdRef.current = "a" + crypto.randomUUID().replaceAll("-", "");
         try {
-          await writeCalendarEvent(token, id, savedEvent, { previous, repeatYearly, insertId: previous ? undefined : insertIdRef.current });
+          await writeConnectedCalendarEvent(connection, savedEvent, { previous, repeatYearly, insertId: previous ? undefined : insertIdRef.current });
         } catch (error) {
           if (!previous && insertIdRef.current && error instanceof CalendarError && error.status === 409) {
-            const found = await readCalendarEvent(token, id, insertIdRef.current);
+            const found = await readConnectedCalendarEvent(connection, insertIdRef.current);
             const start = found.start && formatGoogleDate(found.start);
             if (found.summary !== savedEvent.title || (found.description || "") !== savedEvent.content ||
                 start?.date !== savedEvent.date || start?.allDay !== savedEvent.allDay ||
@@ -2541,22 +2604,22 @@ function CalendarView({
         (event.repeatYearly && event.calendarType === "lunar")) return;
     syncGuard.current = true;
     setSyncingId(event.id);
-    const { token, id } = google.connection;
+    const connection = google.connection;
     const safeId = "b" + event.id.toString(16);
     try {
       let created: GoogleEvent;
       try {
-        created = await writeCalendarEvent(token, id, event, { repeatYearly: event.repeatYearly, insertId: safeId });
+        created = await writeConnectedCalendarEvent(connection, event, { repeatYearly: event.repeatYearly, insertId: safeId });
       } catch (error) {
         if (!(error instanceof CalendarError) || error.status !== 409) throw error;
-        created = await readCalendarEvent(token, id, safeId);
+        created = await readConnectedCalendarEvent(connection, safeId);
         const start = created.start && formatGoogleDate(created.start);
         if (created.summary !== event.title || (created.description || "") !== event.content ||
             start?.date !== event.date || start?.allDay !== Boolean(event.allDay) ||
             (!event.allDay && start?.time !== event.time)) throw new CalendarError(412);
       }
       setEvents(current => current.map(item => item.id === event.id ? {
-        ...item, googleEventId: created.id, googleEventUrl: created.htmlLink, assistantCalendarId: id,
+        ...item, googleEventId: created.id, googleEventUrl: created.htmlLink, assistantCalendarId: connection.id,
       } : item));
       google.reload();
       google.setStatus("이 일정만 전용 Google 캘린더로 보냈어요. 기기 원본은 보관돼요.");
@@ -2645,8 +2708,8 @@ function CalendarView({
           </div>
           {google.connection ? <>
             <button onClick={google.reload}>다시 불러오기</button>
-            <button onClick={google.disconnect}>연결 일시 해제</button>
-          </> : <button disabled={google.connecting} onClick={google.connect}>{google.connecting ? "연결 중" : "연결"}</button>}
+            <button disabled={google.connecting} onClick={google.disconnect}>{google.connection.kind === "persistent" ? "이 브라우저 연결 해제" : "연결 일시 해제"}</button>
+          </> : <button disabled={google.connecting || google.checkingSession} onClick={google.connect}>{google.checkingSession ? "확인 중" : google.connecting ? "연결 중" : "연결"}</button>}
           {google.status && <p className="google-status" role="status">{google.status}</p>}
         </section>
       )}
@@ -2851,7 +2914,7 @@ function CalendarView({
             <button className="cancel" disabled={saving} onClick={() => { setWriting(false); clearVoiceDraft(); }}>
               취소
             </button>
-            <button onClick={saveEvent} disabled={saving}>
+            <button onClick={saveEvent} disabled={saving || google.checkingSession}>
               {editingId ? "수정 저장" : "저장"}
             </button>
           </footer>

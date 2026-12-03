@@ -1,4 +1,4 @@
-const CACHE_NAME = "personal-assistant-v5-text-share-search";
+const CACHE_NAME = "personal-assistant-v6-private-calendar-session";
 const APP_SHELL = ["./"];
 const SHARE_DB_NAME = "personal-assistant-share-target";
 const SHARE_STORE_NAME = "restaurant-images";
@@ -58,6 +58,11 @@ self.addEventListener("activate", event => {
   self.clients.claim();
 });
 
+self.addEventListener("message", event => {
+  if (event.data === "assistant-calendar-private-api" && event.ports[0])
+    event.ports[0].postMessage("network-only");
+});
+
 self.addEventListener("fetch", event => {
   const url = new URL(event.request.url);
   if (event.request.method === "POST" && url.origin === self.location.origin && url.pathname.endsWith("/share-target")) {
@@ -71,6 +76,8 @@ self.addEventListener("fetch", event => {
     })());
     return;
   }
+  // OAuth redirects, private calendar data and session status must never be cached.
+  if (url.origin === self.location.origin && /\/api\/google-calendar(?:\/|$)/.test(url.pathname)) return;
   if (event.request.method !== "GET") return;
   if (url.origin !== self.location.origin) return;
   event.respondWith(fetch(event.request).then(response => {
