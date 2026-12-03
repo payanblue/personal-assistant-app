@@ -8,6 +8,7 @@ export type GoogleEvent = {
   id: string; etag?: string; htmlLink?: string; summary?: string; description?: string;
   start?: DateValue; end?: DateValue; reminders?: Reminders; recurringEventId?: string;
   status?: string; startTimeUnspecified?: boolean;
+  extendedProperties?: { private?: Record<string, string> };
 };
 export type NativeEvent = {
   title: string; date: string; time: string; allDay?: boolean; content: string;
@@ -111,6 +112,21 @@ export function readCalendarEvent(token: string, calendarId: string, eventId: st
   return request<GoogleEvent>(token, `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`);
 }
 
+const COMPLETION_PROPERTY = "na-ui-completed-at";
+
+export function calendarCompletedAt(event: GoogleEvent): string | undefined {
+  const value = event.extendedProperties?.private?.[COMPLETION_PROPERTY];
+  return value && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+export function setCalendarEventCompletion(token: string, calendarId: string, event: GoogleEvent, completed: boolean) {
+  if (!event.etag) throw new CalendarError(412);
+  const path = "/calendars/" + encodeURIComponent(calendarId) + "/events/" + encodeURIComponent(event.id);
+  return request<GoogleEvent>(token, path + "?sendUpdates=none", {
+    method: "PATCH", headers: { "If-Match": event.etag },
+    body: JSON.stringify({ extendedProperties: { private: { [COMPLETION_PROPERTY]: completed ? new Date().toISOString() : null } } }),
+  });
+}
 export type CalendarConnection =
   | { kind: "persistent"; id: string }
   | { kind: "temporary"; id: string; token: string };
@@ -155,6 +171,12 @@ export function writeConnectedCalendarEvent(
     action: "save", event, id: options.previous?.id, etag: options.previous?.etag,
     repeatYearly: options.repeatYearly, insertId: options.insertId,
   });
+}
+
+export function setConnectedCalendarCompletion(connection: CalendarConnection, event: GoogleEvent, completed: boolean) {
+  if (!event.etag) throw new CalendarError(412);
+  if (connection.kind === "temporary") return setCalendarEventCompletion(connection.token, connection.id, event, completed);
+  return calendarServer<GoogleEvent>("", { action: "complete", id: event.id, etag: event.etag, completed });
 }
 
 // Earlier offline workers cached every GET, even when the response said no-store.

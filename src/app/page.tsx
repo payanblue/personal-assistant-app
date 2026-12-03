@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { restaurantNameMatches, roadIdentity, type RestaurantCandidate } from "../lib/restaurant-identification";
-import { CALENDAR_SCOPE, CalendarError, calendarWorkerIsSafe, endCalendarSession, findCalendarSession, formatGoogleDate, getOrCreateCalendar, listConnectedCalendar, readConnectedCalendarEvent, startCalendarSession, writeConnectedCalendarEvent, type CalendarConnection, type GoogleEvent } from "../lib/assistant-calendar";
+import { CALENDAR_SCOPE, CalendarError, calendarCompletedAt, calendarWorkerIsSafe, endCalendarSession, findCalendarSession, formatGoogleDate, getOrCreateCalendar, listConnectedCalendar, readConnectedCalendarEvent, setConnectedCalendarCompletion, startCalendarSession, writeConnectedCalendarEvent, type CalendarConnection, type GoogleEvent } from "../lib/assistant-calendar";
 import KoreanLunarCalendar from "korean-lunar-calendar";
 import RestaurantVectorMap, { distanceKm, validMapPoint, type MapBounds, type RestaurantMapController } from "../components/restaurant-vector-map";
 
@@ -468,7 +468,7 @@ function isPastCompletionMonth(event: CalendarEvent, now = new Date()) {
 }
 
 function calendarEventIsVisible(event: CalendarEvent, now = new Date()) {
-  return !event.deleted && (!event.completed || !isPastCompletionMonth(event, now));
+  return !event.deleted && (Boolean(event.remote) || !event.completed || !isPastCompletionMonth(event, now));
 }
 
 function retainCompletedEvents(items: CalendarEvent[]): CalendarEvent[] {
@@ -2259,6 +2259,8 @@ function useAssistantCalendar() {
   const [month, setMonth] = useState(() => localDateKey().slice(0, 7));
   const [generation, refresh] = useState(0);
   const [remote, setRemote] = useState<CalendarEvent[]>([]);
+  const [completing, setCompleting] = useState<string | null>(null);
+  const completingRef = useRef(false);
   const ids = useRef(new Map<string, number>());
   const connectingRef = useRef(false);
   const chooseAccountRef = useRef(false);
@@ -2385,8 +2387,9 @@ function useAssistantCalendar() {
             number = -ids.current.size - 1;
             ids.current.set(item.id, number);
           }
+          const completedAt = calendarCompletedAt(item);
           events.push({
-            ...start, id: number, title: item.summary || "(제목 없음)", content: item.description || "",
+            ...start, id: number, completedAt, completed: Boolean(completedAt), title: item.summary || "(제목 없음)", content: item.description || "",
             repeatYearly: false, calendarType: "solar", googleEventId: item.id,
             googleEventUrl: item.htmlLink, remote: item,
             reminder1Day: Boolean(item.reminders?.overrides?.some(r => r.method === "popup" && r.minutes === 1440)),
@@ -2417,6 +2420,25 @@ function useAssistantCalendar() {
       setStatus("Google에서 먼저 수정된 일정이에요. 새 내용을 확인한 뒤 다시 수정해 주세요.");
     } else setStatus("Google 저장을 확인하지 못했어요. 같은 화면에서 다시 시도할 수 있어요.");
   };
+  const markCompletion = async (event: CalendarEvent) => {
+    if (!connection || !event.remote || completingRef.current) return;
+    completingRef.current = true;
+    setCompleting(event.remote.id);
+    try {
+      const updated = await setConnectedCalendarCompletion(connection, event.remote, !event.completed);
+      const completedAt = calendarCompletedAt(updated);
+      if (Boolean(completedAt) === Boolean(event.completed)) throw new Error("Completion change not confirmed");
+      setRemote(current => current.map(item => item.remote?.id === updated.id
+        ? { ...item, remote: updated, completedAt, completed: Boolean(completedAt) }
+        : item));
+      setStatus(completedAt ? "일정은 그대로 두고 완료로 표시했어요." : "완료 표시를 해제했어요.");
+    } catch (error) { report(error); }
+    finally {
+      reload();
+      completingRef.current = false;
+      setCompleting(null);
+    }
+  };
   const disconnect = async () => {
     if (connectingRef.current) return;
     connectingRef.current = true;
@@ -2430,7 +2452,7 @@ function useAssistantCalendar() {
       setStatus("Google 연결 해제를 확인하지 못했어요. 다시 시도해 주세요.");
     } finally { connectingRef.current = false; setConnecting(false); }
   };
-  return { connection, preferred, connecting, checkingSession, status, setStatus, connect, disconnect, reload, report, remote, fetchMonth };
+  return { connection, preferred, connecting, checkingSession, status, setStatus, connect, disconnect, reload, report, remote, fetchMonth, completing, markCompletion };
 }
 
 type CalendarDraft = { title: string; date: string; time: string; content: string };
@@ -2456,6 +2478,7 @@ function CalendarView({
     return new Date(now.getFullYear(), now.getMonth(), 1);
   });
   const [trash, setTrash] = useState(false);
+  const [onlyOpen, setOnlyOpen] = useState(false);
   const [writing, setWriting] = useState(Boolean(voiceDraft));
   const [editingId, setEditingId] = useState<number | null>(null);
   const [title, setTitle] = useState(voiceDraft?.title ?? "");
@@ -2486,7 +2509,8 @@ function CalendarView({
   const startDay = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const cellCount = Math.ceil((startDay + daysInMonth) / 7) * 7;
-  const selectedEvents = events
+  const visibleEvents = onlyOpen && !trash ? events.filter(event => !event.completed) : events;
+  const selectedEvents = visibleEvents
     .filter((event) =>
       trash
         ? event.deleted
@@ -2498,7 +2522,7 @@ function CalendarView({
         Number(Boolean(b.allDay)) - Number(Boolean(a.allDay)) ||
         a.time.localeCompare(b.time),
     );
-  const monthEvents = events.filter(event => {
+  const monthEvents = visibleEvents.filter(event => {
     if (!calendarEventIsVisible(event)) return false;
     const occurrence = event.repeatYearly ? occurrenceInYear(event, year) : event.date;
     return occurrence?.startsWith(`${year}-${String(month + 1).padStart(2, "0")}`);
@@ -2692,6 +2716,7 @@ function CalendarView({
         >
           휴지통
         </button>
+        {!trash && <button className={onlyOpen ? "selected" : ""} aria-pressed={onlyOpen} onClick={() => setOnlyOpen(open => !open)}>미완료만</button>}
       </div>
       {!trash && (
         <section className="google-calendar-bar">
@@ -2750,7 +2775,7 @@ function CalendarView({
               const day = index - startDay + 1;
               if (day < 1 || day > daysInMonth) return <span key={index} />;
               const key = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-              const hasEvent = events.some(
+              const hasEvent = visibleEvents.some(
                 (event) =>
                   calendarEventIsVisible(event) && eventOccursOn(event, key),
               );
@@ -2957,6 +2982,7 @@ function CalendarView({
                 {event.reminder3Days && <span>3일 전 메시지</span>}
                 {event.reminder1Day && <span>1일 전 메시지</span>}
                 {event.googleEventId && <span>Google 저장됨</span>}
+                {event.completed && <span>완료</span>}
               </div>
               <div>
                 {trash ? (
@@ -3007,27 +3033,20 @@ function CalendarView({
                         Google에서 보기
                       </a>
                     )}
-                    {!event.remote && <button
+                    <button
+                      disabled={Boolean(event.remote && (!google.connection || google.completing))}
                       className={event.completed ? "complete-toggle active" : "complete-toggle"}
-                      onClick={() =>
-                        setEvents((current) =>
-                          current.map((item) =>
-                            item.id === event.id
-                              ? {
-                                  ...item,
-                                  completed: !item.completed,
-                                  completedAt: item.completed
-                                    ? undefined
-                                    : new Date().toISOString(),
-                                  archivedAt: undefined,
-                                }
-                              : item,
-                          ),
-                        )
-                      }
+                      onClick={() => {
+                        if (event.remote) { void google.markCompletion(event); return; }
+                        setEvents(current => current.map(item => item.id === event.id ? {
+                          ...item, completed: !item.completed,
+                          completedAt: item.completed ? undefined : new Date().toISOString(),
+                          archivedAt: undefined,
+                        } : item));
+                      }}
                     >
-                      {event.completed ? "완료 해제" : "✓ 완료"}
-                    </button>}
+                      {event.remote && google.completing === event.remote.id ? "저장 중" : event.completed ? "완료 취소" : "✓ 완료"}
+                    </button>
                     {!event.remote?.recurringEventId && !event.remote?.startTimeUnspecified && <button onClick={() => openEditEvent(event)}>수정</button>}
                     {!event.remote && <button onClick={() => moveToTrash(event.id)}>삭제</button>}
                   </>
@@ -3039,7 +3058,7 @@ function CalendarView({
         {selectedEvents.length === 0 && (
           <div className="empty-memos">
             <strong>
-              {trash ? "휴지통이 비어 있어요" : "이날은 일정이 없어요"}
+              {trash ? "휴지통이 비어 있어요" : onlyOpen ? "이날은 미완료 일정이 없어요" : "이날은 일정이 없어요"}
             </strong>
             <p>
               {trash
