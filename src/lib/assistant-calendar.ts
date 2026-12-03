@@ -110,3 +110,68 @@ export function writeCalendarEvent(
 export function readCalendarEvent(token: string, calendarId: string, eventId: string) {
   return request<GoogleEvent>(token, `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`);
 }
+
+export type CalendarConnection =
+  | { kind: "persistent"; id: string }
+  | { kind: "temporary"; id: string; token: string };
+
+const SERVER_API = (process.env.NEXT_PUBLIC_BASE_PATH ?? "") + "/api/google-calendar";
+async function calendarServer<T>(query = "", body?: object, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(SERVER_API + query, {
+    method: body ? "POST" : "GET", credentials: "same-origin", cache: "no-store", signal,
+    ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+  });
+  if (!response.ok) throw new CalendarError(response.status);
+  return response.json() as Promise<T>;
+}
+
+export async function findCalendarSession(signal?: AbortSignal) {
+  return calendarServer<{ enabled: boolean; calendarId: string | null }>("?action=session", undefined, signal);
+}
+export async function startCalendarSession(previousCalendarId?: string) {
+  const { authorizationUrl } = await calendarServer<{ authorizationUrl: string }>("", { action: "connect", previousCalendarId });
+  const url = new URL(authorizationUrl);
+  if (url.origin !== "https://accounts.google.com" || url.pathname !== "/o/oauth2/v2/auth") throw new Error("Unexpected OAuth origin");
+  return url.href;
+}
+export function endCalendarSession() {
+  return calendarServer("", { action: "disconnect" });
+}
+export async function listConnectedCalendar(connection: CalendarConnection, month: string, signal?: AbortSignal) {
+  if (connection.kind === "temporary") return listCalendarEvents(connection.token, connection.id, month, signal);
+  const { events } = await calendarServer<{ events: GoogleEvent[] }>("?action=list&month=" + encodeURIComponent(month), undefined, signal);
+  return events;
+}
+export function readConnectedCalendarEvent(connection: CalendarConnection, eventId: string) {
+  return connection.kind === "temporary" ? readCalendarEvent(connection.token, connection.id, eventId)
+    : calendarServer<GoogleEvent>("?action=event&id=" + encodeURIComponent(eventId));
+}
+export function writeConnectedCalendarEvent(
+  connection: CalendarConnection, event: NativeEvent,
+  options: { previous?: GoogleEvent; repeatYearly?: boolean; insertId?: string },
+) {
+  if (connection.kind === "temporary") return writeCalendarEvent(connection.token, connection.id, event, options);
+  return calendarServer<GoogleEvent>("", {
+    action: "save", event, id: options.previous?.id, etag: options.previous?.etag,
+    repeatYearly: options.repeatYearly, insertId: options.insertId,
+  });
+}
+
+// Earlier offline workers cached every GET, even when the response said no-store.
+export async function calendarWorkerIsSafe() {
+  if (!("serviceWorker" in navigator)) return true;
+  const controller = navigator.serviceWorker.controller;
+  if (!controller) return true;
+  return new Promise<boolean>(resolve => {
+    const channel = new MessageChannel();
+    const finish = (allowed: boolean) => {
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(allowed);
+    };
+    const timer = setTimeout(() => finish(false), 900);
+    channel.port1.onmessage = event => finish(event.data === "network-only");
+    try { controller.postMessage("assistant-calendar-private-api", [channel.port2]); }
+    catch { finish(false); }
+  });
+}
