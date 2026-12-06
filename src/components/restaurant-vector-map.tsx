@@ -34,24 +34,12 @@ type GLMap = {
 type GLApi = { Map: new (options: Record<string, unknown>) => GLMap; NavigationControl: new (options: Record<string, unknown>) => unknown };
 let libraryPromise: Promise<GLApi> | null = null;
 function loadMapLibrary(): Promise<GLApi> {
-  const global = window as unknown as { maplibregl?: GLApi };
-  if (global.maplibregl) return Promise.resolve(global.maplibregl);
-  if (libraryPromise) return libraryPromise;
-  libraryPromise = new Promise<GLApi>((resolve, reject) => {
-    if (!document.querySelector("link[data-vector-map]")) {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = "https://unpkg.com/maplibre-gl@5.6.2/dist/maplibre-gl.css";
-      link.dataset.vectorMap = "true";
-      document.head.appendChild(link);
-    }
-    const script = document.createElement("script");
-    script.src = "https://unpkg.com/maplibre-gl@5.6.2/dist/maplibre-gl.js";
-    const timeout = setTimeout(() => { script.remove(); reject(new Error("library load timed out")); }, 15000);
-    script.onload = () => { clearTimeout(timeout); if (global.maplibregl) resolve(global.maplibregl); else reject(new Error("library unavailable")); };
-    script.onerror = () => { clearTimeout(timeout); script.remove(); reject(new Error("library load failed")); };
-    document.head.appendChild(script);
-  }).catch((error) => { libraryPromise = null; throw error; });
+  if (!libraryPromise) {
+    libraryPromise = import("maplibre-gl").then((module) => (module.default ?? module) as unknown as GLApi).catch((error) => {
+      libraryPromise = null;
+      throw error;
+    });
+  }
   return libraryPromise;
 }
 const emptyData: GeoData = { type: "FeatureCollection", features: [] };
