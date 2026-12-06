@@ -3090,3 +3090,18 @@ h1 {
 .restaurant-batch-actions button { min-height: 44px; border: 0; border-radius: 10px; background: #2f7357; color: white; font-weight: 700; }
 .restaurant-batch-actions button:disabled { opacity: .45; }
 .restaurant-batch-actions .cancel { background: #e6ece8; color: #53675d; }
+
+.backup-password-dialog {
+  position: fixed; inset: 0; margin: auto; width: min(90vw, 28rem);
+  border: 1px solid #94a3b8; border-radius: 1rem; padding: 1.25rem;
+  background: #fff; color: #172033; box-shadow: 0 1rem 3rem #0004;
+}
+.backup-password-dialog::backdrop { background: #0007; }
+.backup-password-dialog form, .backup-password-dialog label { display: grid; gap: .55rem; }
+.backup-password-dialog form { gap: .9rem; }
+.backup-password-dialog h2 { font-size: 1.2rem; font-weight: 700; }
+.backup-password-dialog p { color: #475569; }
+.backup-password-dialog input { width: 100%; border: 1px solid #94a3b8; border-radius: .45rem; padding: .55rem; }
+.backup-password-dialog form > div { display: flex; gap: .5rem; justify-content: flex-end; }
+.backup-password-dialog button { padding: .5rem .75rem; border-radius: .45rem; border: 1px solid #94a3b8; }
+.backup-password-dialog button[type="submit"] { background: #166451; color: #fff; border-color: #166451; }

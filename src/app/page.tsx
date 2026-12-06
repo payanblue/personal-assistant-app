@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { restaurantNameMatches, roadIdentity, type RestaurantCandidate } from "../lib/restaurant-identification";
 import { CALENDAR_SCOPE, CalendarError, calendarCompletedAt, calendarWorkerIsSafe, endCalendarSession, findCalendarSession, formatGoogleDate, getOrCreateCalendar, listConnectedCalendar, readConnectedCalendarEvent, setConnectedCalendarCompletion, startCalendarSession, writeConnectedCalendarEvent, type CalendarConnection, type GoogleEvent } from "../lib/assistant-calendar";
 import KoreanLunarCalendar from "korean-lunar-calendar";
+import { decryptBackup, encryptBackup, isEncryptedBackup } from "../lib/encrypted-backup";
+import { requestBackupPassword } from "../lib/backup-password-dialog";
 import RestaurantVectorMap, { distanceKm, validMapPoint, type MapBounds, type RestaurantMapController } from "../components/restaurant-vector-map";
 
 // Keep the router's native history metadata even before Next.js patches history.
@@ -4523,14 +4525,14 @@ function MoreView({
         <button onClick={exportData}>
           <span>💾</span>
           <div>
-            <strong>전체 데이터 백업·저장</strong>
-            <small>저장 위치나 Google Drive를 직접 선택</small>
+            <strong>암호화 백업·저장</strong>
+            <small>암호로 보호된 파일을 원하는 위치에 저장</small>
           </div>
           <b>↓</b>
         </button>
         <button onClick={exportText}>
           <span>📄</span>
-          <div><strong>텍스트 파일로 내보내기</strong><small>메모·업무·일정·맛집을 읽기 쉬운 글로 저장</small></div>
+          <div><strong>텍스트 파일로 내보내기</strong><small>암호화하지 않은 파일로 메모·업무·일정·맛집을 저장</small></div>
           <b>↓</b>
         </button>
         <button onClick={() => fileInput.current?.click()}>
@@ -5154,8 +5156,16 @@ export default function Home() {
       appSettings,
   });
   const exportData = async () => {
-    const backup = createBackupPayload();
-    const fileName = `나의비서-백업-${localDateKey()}.json`;
+    let backup;
+    try {
+      const password = await requestBackupPassword("create");
+      if (password === null) return;
+      backup = await encryptBackup(createBackupPayload(), password);
+    } catch {
+      window.alert("암호화하지 못해 파일을 저장하지 않았어요. 최신 브라우저의 HTTPS 화면에서 다시 시도해 주세요.");
+      return;
+    }
+    const fileName = `나의비서-암호화백업-${localDateKey()}.json`;
     setAppSettings((current) => ({
       ...current,
       lastBackupAttemptAt: new Date().toISOString(),
@@ -5192,6 +5202,7 @@ export default function Home() {
     window.alert(`백업 파일을 휴대폰의 다운로드 폴더에 저장했어요.\n파일명: ${fileName}`);
   };
   const exportText = () => {
+    if (!window.confirm("텍스트 파일에는 암호가 적용되지 않아요. 그래도 내보낼까요?")) return;
     const activeWorkItems = workItems.filter(item => !item.archived && item.project !== "생활");
     const activeLifeItems = workItems.filter(item => !item.archived && item.project === "생활");
     const text = ["나의 비서 기록", "", "[메모]", ...memos.filter(item => !item.deleted).map(item => `- ${item.title}${item.content ? `: ${item.content}` : ""}`), "", "[업무 메모]", ...activeWorkItems.map(item => `- ${item.completed ? "[완료] " : ""}${item.title}`), "", "[생활 메모]", ...activeLifeItems.map(item => `- ${item.completed ? "[완료] " : ""}${item.title}`), "", "[일정]", ...events.filter(item => !item.deleted).map(item => `- ${item.date} ${item.allDay ? "종일" : item.time} | ${item.title}${item.repeatYearly ? " (매년)" : ""}`), "", "[맛집]", ...restaurants.map(item => `- ${item.name} | ${item.category} | ${item.address}`)].join("\n");
@@ -5200,7 +5211,22 @@ export default function Home() {
   };
   const importData = async (file: File) => {
     try {
-      const backup = JSON.parse(await file.text()) as BackupPayload;
+      if (file.size > 64 * 1024 * 1024) {
+        window.alert("백업 파일은 64MB 이하만 복원할 수 있어요.");
+        return;
+      }
+      let payload: unknown = JSON.parse(await file.text());
+      if (isEncryptedBackup(payload)) {
+        const password = await requestBackupPassword("restore");
+        if (password === null) return;
+        try {
+          payload = await decryptBackup(payload, password);
+        } catch {
+          window.alert("백업을 열지 못했어요. 암호가 맞는지, 파일이 손상되지 않았는지 확인해 주세요.");
+          return;
+        }
+      }
+      const backup = payload as BackupPayload;
       if (
         backup.app !== "personal-assistant-app" ||
         backup.version !== 1 ||

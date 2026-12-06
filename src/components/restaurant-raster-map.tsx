@@ -15,20 +15,12 @@ type RasterApi = {
 };
 let promise: Promise<RasterApi> | null = null;
 function loadRaster(): Promise<RasterApi> {
-  const global = window as unknown as { L?: RasterApi };
-  if (global.L) return Promise.resolve(global.L);
-  if (promise) return promise;
-  promise = new Promise<RasterApi>((resolve, reject) => {
-    if (!document.querySelector("link[data-raster-map]")) {
-      const css = document.createElement("link"); css.rel = "stylesheet";
-      css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; css.dataset.rasterMap = "true"; document.head.appendChild(css);
-    }
-    const script = document.createElement("script"); script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-    const timer = setTimeout(() => { script.remove(); reject(new Error("raster load timed out")); }, 15000);
-    script.onload = () => { clearTimeout(timer); if (global.L) resolve(global.L); else reject(new Error("raster unavailable")); };
-    script.onerror = () => { clearTimeout(timer); script.remove(); reject(new Error("raster load failed")); };
-    document.head.appendChild(script);
-  }).catch((error) => { promise = null; throw error; });
+  if (!promise) {
+    promise = import("leaflet").then((module) => (module.default ?? module) as unknown as RasterApi).catch((error) => {
+      promise = null;
+      throw error;
+    });
+  }
   return promise;
 }
 export default function RestaurantRasterMap({ restaurants, position, selectedId, picking, onSelect, onBounds, onReady, retry }: {

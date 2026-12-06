@@ -1,4 +1,4 @@
-const CACHE_NAME = "personal-assistant-v6-private-calendar-session";
+const CACHE_NAME = "personal-assistant-v7-security-refresh";
 const APP_SHELL = ["./"];
 const SHARE_DB_NAME = "personal-assistant-share-target";
 const SHARE_STORE_NAME = "restaurant-images";
@@ -54,7 +54,7 @@ self.addEventListener("install", event => {
 });
 
 self.addEventListener("activate", event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)))));
+  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith("personal-assistant-") && key !== CACHE_NAME).map(key => caches.delete(key)))));
   self.clients.claim();
 });
 
@@ -76,12 +76,12 @@ self.addEventListener("fetch", event => {
     })());
     return;
   }
-  // OAuth redirects, private calendar data and session status must never be cached.
-  if (url.origin === self.location.origin && /\/api\/google-calendar(?:\/|$)/.test(url.pathname)) return;
+  // Never cache API responses, including calendar and location lookups.
+  if (url.origin === self.location.origin && /\/api(?:\/|$)/.test(url.pathname)) return;
   if (event.request.method !== "GET") return;
   if (url.origin !== self.location.origin) return;
   event.respondWith(fetch(event.request).then(response => {
-    if (response.ok) caches.open(CACHE_NAME).then(cache => cache.put(event.request, response.clone()));
+    if (response.ok && !/\b(?:no-store|private)\b/i.test(response.headers.get("Cache-Control") || "")) caches.open(CACHE_NAME).then(cache => cache.put(event.request, response.clone()));
     return response;
   }).catch(async () => (await caches.match(event.request)) || (event.request.mode === "navigate" ? caches.match("./") : Response.error())));
 });
