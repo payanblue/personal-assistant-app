@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { restaurantNameMatches, roadIdentity, type RestaurantCandidate } from "../lib/restaurant-identification";
+import { regionMatches, restaurantNameMatches, roadIdentity, type RestaurantCandidate } from "../lib/restaurant-identification";
 import { CALENDAR_SCOPE, CalendarError, calendarCompletedAt, calendarWorkerIsSafe, endCalendarSession, findCalendarSession, formatGoogleDate, getOrCreateCalendar, listConnectedCalendar, readConnectedCalendarEvent, setConnectedCalendarCompletion, startCalendarSession, writeConnectedCalendarEvent, type CalendarConnection, type GoogleEvent } from "../lib/assistant-calendar";
 import KoreanLunarCalendar from "korean-lunar-calendar";
 import { decryptBackup, encryptBackup, isEncryptedBackup } from "../lib/encrypted-backup";
@@ -213,6 +213,9 @@ const quickWeatherLocations: WeatherLocation[] = [
 ];
 
 type Memo = {
+  color?: NoteColor;
+  todayDate?: string;
+  revisions?: {title:string;content:string;category:Memo["category"];savedAt:string}[];
   id: number;
   title: string;
   content: string;
@@ -228,6 +231,8 @@ type Memo = {
 const sampleMemos: Memo[] = [];
 
 type WorkItem = {
+  color?: NoteColor;
+  todayDate?: string;
   revisions?: { title: string; savedAt: string }[];
   id: number;
   title: string;
@@ -279,6 +284,7 @@ type BackupPayload = {
 };
 
 type AppSettings = {
+  restaurantSearchRegion?: string;
   autoDeleteCompletedMemos: boolean;
   lastBackupAttemptAt?: string;
   lastBackupFileName?: string;
@@ -1189,12 +1195,16 @@ function HomeCalendar({
 }
 
 function HomeView({
+  workItems,setMemos,setWorkItems,
   go,
   memos,
   events,
   weatherLocation,
   openVoice,
 }: {
+  workItems:WorkItem[];
+  setMemos: React.Dispatch<React.SetStateAction<Memo[]>>;
+  setWorkItems: React.Dispatch<React.SetStateAction<WorkItem[]>>;
   go: (tab: Tab) => void;
   memos: Memo[];
   events: CalendarEvent[];
@@ -1346,6 +1356,19 @@ function HomeView({
           )}
         </div>
       </section>
+      <section className="section-block today-notes">
+        <div className="section-title"><h2>오늘 볼 메모</h2></div>
+        <p className="today-note-hint">메모의 ‘오늘 보기’로 추가 · 날짜가 바뀌면 오늘 목록에서만 숨겨져요.</p>
+        {memos.filter((item) => item.todayDate === today && !item.deleted && !item.completed).map((item) => <article key={`memo-${item.id}`}>
+          <button onClick={() => go("memo")}><small>일반 메모</small><strong>{item.title}</strong></button>
+          <button aria-label={`${item.title} 오늘 목록에서 해제`} onClick={() => setMemos((current) => current.map((entry) => entry.id === item.id ? { ...entry, todayDate: undefined } : entry))}>해제</button>
+        </article>)}
+        {workItems.filter((item) => item.todayDate === today && !item.archived && !item.completed).map((item) => <article key={`work-${item.id}`}>
+          <button onClick={() => { localStorage.setItem("my-assistant-last-work-tab", item.project === "생활" ? "life" : "work"); go("work"); }}><small>{item.project === "생활" ? "생활" : "업무"} 메모</small><strong>{item.title}</strong></button>
+          <button aria-label={`${item.title} 오늘 목록에서 해제`} onClick={() => setWorkItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, todayDate: undefined } : entry))}>해제</button>
+        </article>)}
+        {!memos.some((item) => item.todayDate === today && !item.deleted && !item.completed) && !workItems.some((item) => item.todayDate === today && !item.archived && !item.completed) && <p>오늘 볼 메모를 아직 선택하지 않았어요.</p>}
+      </section>
       <section className="shortcut-grid">
         <button onClick={() => go("memo")}>
           <span>📝</span>
@@ -1391,36 +1414,14 @@ function PageHeader({
 }
 
 function ContactActions({ title, text }: { title: string; text: string }) {
-  void title;
   const [copied, setCopied] = useState("");
-  const pattern =
-    /(?:\+82[-.\s]?)?(?:0?10|0?11|0?16|0?17|0?18|0?19|0?2|0?3[1-3]|0?4[1-4]|0?5[1-5]|0?6[1-4]|0?70|0?80)[-.\s]?\d{3,4}[-.\s]?\d{4}/g;
-  const numbers = [...new Set(text.match(pattern) ?? [])];
-  if (numbers.length === 0) return null;
-  return (
-    <div className="contact-list">
-      {numbers.map((number) => {
-        const cleanNumber = number.replace(/[^+\d]/g, "");
-        return (
-          <div className="contact-actions" key={number}>
-            <strong>☎ {number}</strong>
-            <div>
-              <a href={`tel:${cleanNumber}`}>전화</a>
-              <a href={`sms:${cleanNumber}`}>문자</a>
-              <button
-                onClick={async () => {
-                  await navigator.clipboard.writeText(number);
-                  setCopied(number);
-                }}
-              >
-                {copied === number ? "복사됨" : "복사"}
-              </button>
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
+  const actions = noteActions(`${title}\n${text}`);
+  if (!actions.phones.length && !actions.urls.length && !actions.addresses.length) return null;
+  return <details className="note-links"><summary>전화·지도·링크 바로 실행</summary><div>
+    {actions.phones.map((phone) => <div className="note-phone" key={phone}><a href={`tel:${phone.replace(/[^+\d]/g, "")}`}>☎ {phone}</a><a href={`sms:${phone.replace(/[^+\d]/g, "")}`}>문자</a><button onClick={async () => { try { await navigator.clipboard.writeText(phone); setCopied(phone); } catch { window.alert("복사하지 못했어요."); } }}>{copied === phone ? "복사됨" : "복사"}</button></div>)}
+    {actions.addresses.map((address) => <a key={address} href={`https://map.naver.com/p/search/${encodeURIComponent(address)}`} target="_blank" rel="noopener noreferrer">📍 {address} 검색</a>)}
+    {actions.urls.map((url) => <a key={url} href={url} target="_blank" rel="noopener noreferrer">🔗 {url}</a>)}
+  </div></details>;
 }
 
 function MemoView({
@@ -1452,7 +1453,7 @@ function MemoView({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try {
-        const saved = window.localStorage.getItem("my-assistant-memo-draft");
+        const saved = readDraft("my-assistant-memo-draft");
         if (!saved) return;
         const draft = JSON.parse(saved) as { editingId?: number; title?: string; content?: string; category?: Memo["category"] };
         setTitle(draft.title ?? "");
@@ -1461,7 +1462,7 @@ function MemoView({
         setEditing(draft.editingId ? memos.find((memo) => memo.id === draft.editingId) ?? null : null);
         if ((draft.title ?? "").trim() || (draft.content ?? "").trim()) setWriting(true);
       } catch {
-        window.localStorage.removeItem("my-assistant-memo-draft");
+        saveDraft("my-assistant-memo-draft",null);
       }
     }, 0);
     return () => window.clearTimeout(timer);
@@ -1469,7 +1470,7 @@ function MemoView({
 
   useEffect(() => {
     if (!writing) return;
-    window.localStorage.setItem("my-assistant-memo-draft", JSON.stringify({
+    saveDraft("my-assistant-memo-draft", JSON.stringify({
       editingId: editing?.id,
       title,
       content,
@@ -1496,7 +1497,7 @@ function MemoView({
     setEditing(null);
     setTitle("");
     setContent("");
-    window.localStorage.removeItem("my-assistant-memo-draft");
+    saveDraft("my-assistant-memo-draft",null);
   };
   const saveMemo = () => {
     if (!title.trim() && !content.trim()) return;
@@ -1506,6 +1507,8 @@ function MemoView({
           item.id === editing.id
             ? {
                 ...item,
+                revisions: item.title===(title.trim() || "제목 없는 메모") && item.content===content.trim() && item.category===category ? item.revisions :
+                  [{title:item.title,content:item.content,category:item.category,savedAt:new Date().toISOString()},...(item.revisions??[])].slice(0,5),
                 title: title.trim() || "제목 없는 메모",
                 content: content.trim(),
                 category,
@@ -1600,6 +1603,13 @@ function MemoView({
             placeholder="내용을 입력하세요"
             rows={5}
           />
+          {!!editing?.revisions?.length && <details className="note-links"><summary>수정 이력 · 최근 {editing.revisions.length}건</summary>
+            <div>{editing.revisions.map((r,i)=><button type="button" key={i} onClick={()=>{
+              if ((title!==editing.title || content!==editing.content || category!==editing.category) && !window.confirm("편집 중인 내용을 이전 내용으로 바꿀까요?")) return;
+              setTitle(r.title);setContent(r.content);setCategory(r.category);
+            }}>{displayMemoTime(r.savedAt)} 변경 전 · {r.title} · {r.content.slice(0,55)}</button>)}</div>
+            <small>이전 내용을 선택한 뒤 저장하면 반영됩니다. 이력은 전체 백업에 포함됩니다.</small>
+          </details>}
           <div className="editor-actions">
             <select
               value={category}
@@ -1622,6 +1632,7 @@ function MemoView({
         {visibleMemos.map((memo) => (
           <article
             className={memo.completed ? "completed-entry" : ""}
+            style={noteStripe(memo.color)}
             key={memo.id}
           >
             <div className="card-top">
@@ -1638,6 +1649,10 @@ function MemoView({
             <h3>{memo.title}</h3>
             <p>{memo.content || "내용 없음"}</p>
             <ContactActions title={memo.title} text={memo.content} />
+            {filter!=="trash" && <div className="note-tools">
+              <ColorPicker color={memo.color} title={memo.title} change={color=>setMemos(rows=>rows.map(x=>x.id===memo.id?{...x,color}:x))}/>
+              {!memo.completed && <button onClick={()=>setMemos(rows=>rows.map(x=>x.id===memo.id?{...x,todayDate:x.todayDate===localDateKey()?undefined:localDateKey()}:x))}>{memo.todayDate===localDateKey()?"오늘 해제":"오늘 보기"}</button>}
+            </div>}
             <div className="memo-actions">
               {filter === "trash" ? (
                 <>
@@ -1816,11 +1831,11 @@ function WorkView({
           setFilter("life");
         }
         const saved = JSON.parse(
-          localStorage.getItem("my-assistant-work-drafts") || "{}",
+          readDraft("my-assistant-work-drafts") || "{}",
         ) as Partial<typeof quickDrafts>;
         setQuickDrafts({ work: saved.work || "", life: saved.life || "" });
         const editDraft = JSON.parse(
-          localStorage.getItem("my-assistant-work-edit-draft") || "null",
+          readDraft("my-assistant-work-edit-draft") || "null",
         ) as { id?: number; title?: string } | null;
         const draftItem = items.find((item) => item.id === editDraft?.id && !item.archived);
         if (draftItem && editDraft?.id && typeof editDraft.title === "string") {
@@ -1839,7 +1854,7 @@ function WorkView({
 
   useEffect(() => {
     if (!workPreferencesLoaded.current) return;
-    localStorage.setItem("my-assistant-work-drafts", JSON.stringify(quickDrafts));
+    saveDraft("my-assistant-work-drafts", JSON.stringify(quickDrafts));
   }, [quickDrafts]);
 
   useEffect(() => {
@@ -1854,7 +1869,7 @@ function WorkView({
 
   useEffect(() => {
     if (editingId === null) return;
-    localStorage.setItem(
+    saveDraft(
       "my-assistant-work-edit-draft",
       JSON.stringify({ id: editingId, title: editTitle }),
     );
@@ -1916,12 +1931,12 @@ function WorkView({
     );
     setEditingId(null);
     setEditTitle("");
-    localStorage.removeItem("my-assistant-work-edit-draft");
+    saveDraft("my-assistant-work-edit-draft",null);
   };
   const cancelEdit = () => {
     setEditingId(null);
     setEditTitle("");
-    localStorage.removeItem("my-assistant-work-edit-draft");
+    saveDraft("my-assistant-work-edit-draft",null);
   };
   const trashItem = (id: number) => {
     if (
@@ -2184,6 +2199,7 @@ function WorkView({
             </article>
           ) : (
             <article
+              style={noteStripe(item.color)}
               className={`work-line ${item.completed ? "completed" : ""} ${item.pinned ? "pinned" : ""} ${menuId === item.id ? "menu-open" : ""} ${draggingId === item.id ? "dragging" : ""}`}
               key={item.id}
             >
@@ -2218,7 +2234,7 @@ function WorkView({
                 onClick={() => openEditItem(item)}
               >
                 <span>{item.pinned ? "📌 " : ""}{item.title}</span>
-                <small>{shortTime(item.updatedAt || item.createdAt)}</small>
+                <small>{item.todayDate===localDateKey() && !item.completed && "☀ 오늘 · "}{item.color && noteColors[item.color]?.[0] + " · "}{shortTime(item.updatedAt || item.createdAt)}</small>
               </button>
               {filter !== "trash" ? (
                 <div className="work-row-menu">
@@ -2234,7 +2250,9 @@ function WorkView({
                     ⋮
                   </button>
                   {menuId === item.id && (
-                    <div className="work-menu-popover" style={menuAbove ? { top: "auto", bottom: 38 } : undefined}>
+                    <div className="work-menu-popover" style={{maxHeight:"min(45dvh, 265px)",overflowY:"auto",...(menuAbove ? { top: "auto", bottom: 38 } : {})}}>
+                      <ColorPicker title={item.title} color={item.color} change={color=>{setItems(rows=>rows.map(x=>x.id===item.id?{...x,color}:x));setMenuId(null);}}/>
+                      {!item.completed && <button onClick={()=>{setItems(rows=>rows.map(x=>x.id===item.id?{...x,todayDate:x.todayDate===localDateKey()?undefined:localDateKey()}:x));setMenuId(null);}}>{item.todayDate===localDateKey()?"오늘 해제":"오늘 보기"}</button>}
                       <button onClick={() => copyItem(item)}>복사</button>
                       <button onClick={() => {
                         setItems((current) => current.map((work) => work.id === item.id ? { ...work, pinned: !work.pinned } : work));
@@ -2269,6 +2287,7 @@ function WorkView({
                   </button>
                 </div>
               )}
+              {filter!=="trash" && <div className="work-links"><ContactActions title={item.title} text={item.details}/></div>}
               {filter === "trash" && (
                 <span className={`work-kind ${isLifeItem(item) ? "life" : ""}`}>
                   {isLifeItem(item) ? "생활" : "업무"}
@@ -3684,6 +3703,7 @@ function likelyRestaurantName(text: string) {
 }
 
 function RestaurantMapView({
+  searchRegion,setSearchRegion,
   restaurants,
   setRestaurants,
   sharedFiles,
@@ -3692,6 +3712,8 @@ function RestaurantMapView({
   clearSharedPlace,
 }: {
   restaurants: Restaurant[];
+  searchRegion:string;
+  setSearchRegion:(region:string)=>void;
   setRestaurants: React.Dispatch<React.SetStateAction<Restaurant[]>>;
   sharedFiles: File[];
   sharedPlace: SharedRestaurantPlace | null;
@@ -4084,6 +4106,12 @@ function RestaurantMapView({
       });
       if (!response.ok) throw new Error("provider unavailable");
       const data = await response.json() as { verified: RestaurantCandidate | null; candidates: RestaurantCandidate[]; addressSearched?: boolean; addressSearchFailed?: boolean; noRegionalCandidates?: boolean };
+      if(searchRegion.trim()) {
+        const matches=(candidate:RestaurantCandidate)=>regionMatches(searchRegion.trim(),candidate.address);
+        if(data.verified && !matches(data.verified)) data.verified=null;
+        data.candidates=data.candidates.filter(matches);
+        if(!data.candidates.length && !data.verified) data.noRegionalCandidates=true;
+      }
       if (data.verified) {
         const place = data.verified;
         const registrationName = /^\s*(?:\(주\)|㈜|주식회사)/.test(place.name) ? item.name.trim() : place.name;
@@ -4098,7 +4126,7 @@ function RestaurantMapView({
     } catch {
       return { ...item, status: "needs-review" as const, confirmed: undefined, candidates: [], message: "검색 서비스에 연결하지 못했어요. 다시 확인할 수 있어요." };
     }
-  }, []);
+  }, [searchRegion]);
   const retryScreenshot = async (item: RestaurantImportItem, withAddress = false) => {
     if (identifying || readingScreenshots.current || !item.name.trim()) return;
     setIdentifying(true);
@@ -4359,6 +4387,16 @@ function RestaurantMapView({
         <div className="restaurant-editor-overlay" role="dialog" aria-modal="true" aria-label="맛집 등록" inert={screenshotPreview ? true : undefined}>
           <section className="restaurant-editor">
             <header><div><p className="eyebrow">내 맛집 지도</p><h2>{editingId === null ? "맛집 등록" : "맛집 수정"}</h2></div><button onClick={closeRestaurantOverlay}>×</button></header>
+            <label>검색 지역 · 캡처 후보 필터
+              <select value={searchRegion} disabled={identifying} onChange={e=>{
+                setSearchRegion(e.target.value);
+                setBulkItems(rows=>rows.map(x=>x.status==="confirmed"?x:{...x,candidates:[],message:"지역 변경 · 다시 검색하세요."}));
+              }}>
+                <option value="">전체 지역</option>
+                {["울산","부산","제주","서울","대구","인천","광주","대전","세종","경기","강원","충북","충남","전북","전남","경북","경남"].map(region=><option key={region}>{region}</option>)}
+              </select>
+              <small>선택한 시·도의 검색 결과만 표시합니다. 확정한 장소는 유지됩니다.</small>
+            </label>
             <div className="restaurant-import-actions">
               <button disabled={identifying} onClick={() => fileInput.current?.click()}>▣ 지도 캡처 여러 장 가져오기</button>
               <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(event) => { const files = Array.from(event.target.files ?? []); if (files.length) void readScreenshots(files); event.target.value = ""; }} />
@@ -4471,7 +4509,7 @@ function MoreView({
 }: {
   exportData: () => void;
   exportText: () => void;
-  importData: (file: File) => void;
+  importData: (file: File, inspect?:boolean) => void;
   importRestaurantData: (file: File) => Promise<void>;
   importIncludedRestaurants: () => Promise<void>;
   memos: Memo[];
@@ -4581,6 +4619,12 @@ function MoreView({
           <div><strong>텍스트 파일로 내보내기</strong><small>암호화하지 않은 파일로 메모·업무·일정·맛집을 저장</small></div>
           <b>↓</b>
         </button>
+        <button onClick={()=>document.getElementById("inspect-backup")?.click()}>
+          <span>✓</span><div><strong>백업 파일 검사</strong><small>복원 없이 암호·자료 형식과 현재 자료 차이 확인</small></div><b>›</b>
+        </button>
+        <input id="inspect-backup" className="hidden-file" type="file" accept=".json,application/json" onChange={e=>{
+          const file=e.target.files?.[0];e.target.value="";if(file) importData(file,true);
+        }}/>
         <button onClick={() => fileInput.current?.click()}>
           <span>↺</span>
           <div>
@@ -4869,6 +4913,151 @@ function MoreView({
   );
 }
 
+const noteColors = { red: ["긴급", "#bb3544"], amber: ["중요", "#b66a00"], green: ["진행", "#168260"], blue: ["참고", "#2469bf"], violet: ["보류", "#8353b0"] } as const;
+type NoteColor = keyof typeof noteColors;
+function noteStripe(color?: NoteColor) {
+  return color && noteColors[color] ? { borderLeft: "5px solid " + noteColors[color][1] } : undefined;
+}
+function ColorPicker({color, title, change}: {color?: NoteColor; title: string; change: (color?: NoteColor) => void}) {
+  return <select aria-label={title + " 표시 색상"} value={color ?? ""}
+    style={{ ...noteStripe(color), fontSize: 13, minHeight: 36, padding: "4px 6px", borderRadius: 9, background: "white", color: "#263e36", maxWidth: "100%" }}
+    onChange={e => change(e.target.value ? e.target.value as NoteColor : undefined)}>
+    <option value="">색상 없음</option>
+    {Object.entries(noteColors).map(([key,[label,ink]]) => <option key={key} value={key} style={{color: ink}}>● {label}</option>)}
+  </select>;
+}
+
+function noteActions(text: string) {
+  const urls = [...new Set((text.match(/https?:\/\/[^\s<>"']+/gi) ?? []).map((url) => url.replace(/[.,!?;:)\]}>]+$/, "")))];
+  const phones = [...new Set([...text.matchAll(/(?:^|[^\dA-Za-z])((?:\+82[-.\s]?)?(?:0?10|0?11|0?16|0?17|0?18|0?19|0?2|0?3[1-3]|0?4[1-4]|0?5[1-5]|0?6[1-4]|0?70|0?80)[-.\s]?\d{3,4}[-.\s]?\d{4})(?!\d|[A-Za-z])/g)].map((match) => match[1]))];
+  const addresses = [...new Set(text.split(/[\n;|]/).flatMap((line) => {
+    const match = line.match(/(?:(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)\s+)?(?:[가-힣]+(?:특별자치도|특별자치시|특별시|광역시|도|시|군|구)\s+){0,3}[가-힣0-9·]+(?:로|길)\s*\d+(?:-\d+)?(?:\s+\d+층)?/);
+    return match ? [match[0]] : [];
+  }))];
+  return { phones, urls, addresses };
+}
+
+
+const storageFields = {
+  memos:"memos", workItems:"work", events:"events", weatherLocation:"weather-location",
+  savedWeatherLocations:"saved-weather-locations", chargers:"chargers", restaurants:"restaurants", appSettings:"settings"
+} as const;
+type StoredField = keyof typeof storageFields;
+const fields = Object.keys(storageFields) as StoredField[];
+const storageKey = (field: StoredField) => "my-assistant-" + storageFields[field];
+const safetyKey = "my-assistant-pre-restore-backup";
+const dataKeys = [...fields.map(storageKey), safetyKey];
+const readBaseline = () => new Map(dataKeys.map(key => [key, localStorage.getItem(key)] as const));
+function locked<T>(fn: () => T): Promise<T> {
+  return navigator.locks ? navigator.locks.request("assistant-save-v2", fn) : Promise.resolve().then(fn);
+}
+function persist(values: BackupPayload, baseline: Map<string,string|null>, safety?: string | null) {
+  const writes = new Map<string,string|null>();
+  for (const field of fields) {
+    if (values[field] !== undefined) writes.set(storageKey(field), JSON.stringify(values[field]));
+  }
+  if (safety !== undefined) writes.set(safetyKey, safety);
+  for (const key of dataKeys) {
+    const disk = localStorage.getItem(key);
+    if (disk !== baseline.get(key) && disk !== writes.get(key)) throw new Error("conflict");
+    if (disk === writes.get(key)) writes.delete(key);
+  }
+  const prior = new Map<string,string|null>();
+  const put = (k:string, v:string|null) => v === null ? localStorage.removeItem(k) : localStorage.setItem(k,v);
+  try {
+    for (const [key,value] of writes) {
+      const previous = localStorage.getItem(key);
+      put(key,value);
+      prior.set(key,previous);
+      if (localStorage.getItem(key) !== value) throw new Error("verify");
+    }
+  } catch (error) {
+    for (const [key,old] of [...prior].reverse()) {
+      if (localStorage.getItem(key) === writes.get(key)) put(key,old);
+    }
+    throw error;
+  }
+  for (const key of dataKeys) baseline.set(key, localStorage.getItem(key));
+}
+function usageKiB() {
+  let chars = 0;
+  for (let i=0; i<localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key) chars += key.length + (localStorage.getItem(key)?.length ?? 0);
+  }
+  return Math.ceil(chars * 2 / 1024);
+}
+function validateBackup(b: BackupPayload) {
+  const fail = (section:string):never => {throw new Error("invalid:" + section)};
+  if (!b || b.app !== "personal-assistant-app" || b.version !== 1) fail("앱 또는 버전");
+  const text = (v:unknown) => typeof v === "string";
+  const coords = (p:WeatherLocation | Restaurant) => p && text(p.name) && Number.isFinite(p.latitude) && Math.abs(p.latitude)<=90 && Number.isFinite(p.longitude) && Math.abs(p.longitude)<=180;
+  for (const key of ["memos","workItems","events","restaurants","chargers"] as const) {
+    const rows = b[key];
+    if (rows === undefined && (key === "restaurants" || key === "chargers")) continue;
+    if (!Array.isArray(rows)) return fail(key);
+    const ids = new Set<number>();
+    for (const row of rows) {
+      if (!row || !Number.isSafeInteger(row.id) || ids.has(row.id)) fail(key + " 식별번호");
+      ids.add(row.id);
+    }
+  }
+  for (const n of [...b.memos,...b.workItems]) {
+    if (!text(n.title) || (n.color !== undefined && !Object.hasOwn(noteColors,n.color)) ||
+        (n.todayDate !== undefined && !text(n.todayDate)) ||
+        [n.completed,n.pinned].some(v=>v !== undefined && typeof v !== "boolean") ||
+        (n.revisions !== undefined && (!Array.isArray(n.revisions) || n.revisions.some(r => !r || !text(r.title) || !text(r.savedAt) || !Number.isFinite(Date.parse(r.savedAt)) || ("content" in r && !text(r.content)) || ("category" in r && !text(r.category)))))) fail("메모 색상·이력");
+  }
+  if (b.memos.some(m=>!text(m.content) || !text(m.category) || typeof m.deleted !== "boolean")) fail("일반 메모");
+  if (b.workItems.some(m=>!text(m.project) || !text(m.details) || typeof m.completed !== "boolean" || (m.archived !== undefined && typeof m.archived !== "boolean"))) fail("업무·생활 메모");
+  if (b.events.some(e=>!text(e.title) || !text(e.date) || !/^\d{4}-(0[1-9]|1[012])-(0[1-9]|[12]\d|3[01])$/.test(e.date) || !text(e.time) || (e.content !== undefined && !text(e.content)))) fail("일정");
+  if (b.restaurants !== undefined && b.restaurants.some(r=>!coords(r) || !text(r.address) || !text(r.memo) || !text(r.category) || !Array.isArray(r.tags) || !r.tags.every(text) || (r.rating !== undefined && !Number.isFinite(r.rating)))) fail("맛집");
+  if (b.chargers !== undefined && b.chargers.some(c=>!text(c.name) || !text(c.address))) fail("충전소");
+  if ((b.weatherLocation !== undefined && !coords(b.weatherLocation)) || (b.savedWeatherLocations !== undefined && (!Array.isArray(b.savedWeatherLocations) || !b.savedWeatherLocations.every(coords)))) fail("날씨 위치");
+  if (b.appSettings !== undefined && (!b.appSettings || typeof b.appSettings.autoDeleteCompletedMemos !== "boolean" || (b.appSettings.restaurantSearchRegion !== undefined && !text(b.appSettings.restaurantSearchRegion)) || (b.appSettings.lastBackupFileName !== undefined && !text(b.appSettings.lastBackupFileName)))) fail("설정");
+}
+function comparison(before: BackupPayload, after: BackupPayload) {
+  function diff<T extends {id:number}>(label:string, old:T[], next:T[]) {
+    const map = new Map(old.map(x=>[x.id,JSON.stringify(x)]));
+    const added = next.filter(x=>!map.has(x.id)).length;
+    const changed = next.filter(x=>map.has(x.id) && map.get(x.id)!==JSON.stringify(x)).length;
+    return label + " " + old.length + " → " + next.length + "  (+" + added + " / 수정 " + changed + " / 제외 " + (old.length-next.length+added) + ")";
+  }
+  return [diff("일반",before.memos,after.memos),diff("업무·생활",before.workItems,after.workItems),diff("일정",before.events,after.events),diff("맛집",before.restaurants??[],after.restaurants??[]),diff("충전소",before.chargers??[],after.chargers??[]),
+    "날씨 위치 " + (before.savedWeatherLocations?.length??0) + " → " + (after.savedWeatherLocations?.length??0),
+    ...(["weatherLocation","appSettings"] as const).flatMap(k=>JSON.stringify(before[k])!==JSON.stringify(after[k])?[k==="appSettings"?"설정 변경":"기본 위치 변경"]:[])].join("\n");
+}
+
+// Keep a tab-local copy when another editor has changed the shared draft.
+const draftVersions = new Map<string,string|null>();
+function readDraft(key:string) {
+  const shared=localStorage.getItem(key);
+  const pending=sessionStorage.getItem(key);
+  if(pending!==null) {
+    if(!draftVersions.has(key)) draftVersions.set(key,shared);
+    return pending;
+  }
+  draftVersions.set(key,shared);
+  return shared;
+}
+function saveDraft(key:string,value:string|null) {
+  try {
+    if(value===null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key,value);
+  } catch { /* shared draft can still be saved */ }
+  try {
+    const shared=localStorage.getItem(key);
+    if (shared!==draftVersions.get(key) && shared!==value) {
+      if(value!==null) window.dispatchEvent(new Event("assistant-draft-conflict"));
+      return;
+    }
+    if(value===null) localStorage.removeItem(key);
+    else localStorage.setItem(key,value);
+    draftVersions.set(key,value);
+    sessionStorage.removeItem(key);
+  } catch {window.dispatchEvent(new Event("assistant-draft-failed"));}
+}
+
 export default function Home() {
   const [tab, setTab] = useState<Tab>(() => {
     if (typeof window === "undefined") return "home";
@@ -4972,8 +5161,65 @@ export default function Home() {
     voiceOpenRef.current = true;
     setVoiceOpen(true);
   };
+  const baseline = useRef(new Map<string,string|null>());
+  const [problem,setProblem] = useState("");
+  const [external,setExternal] = useState(false);
+  const [used,setUsed] = useState(0);
+  const [retry,setRetry] = useState(0);
+  const [draftNotice,setDraftNotice]=useState("");
+  const [dismissed,setDismissed] = useState(false);
+  const snapshot = useMemo<BackupPayload>(() => ({
+    app:"personal-assistant-app",version:1,exportedAt:"",memos,workItems,events,weatherLocation,savedWeatherLocations,chargers,restaurants,appSettings
+  }),[memos,workItems,events,weatherLocation,savedWeatherLocations,chargers,restaurants,appSettings]);
+  const latest = useRef(snapshot);
+  const reportFailure = useCallback((error:unknown) => {
+    if (error instanceof Error && error.message === "conflict") {
+      setExternal(true);
+      setProblem("다른 창의 변경을 보호하려고 저장을 멈췄어요. 이 창의 내용을 먼저 백업하세요.");
+    } else {
+      setProblem("저장 실패 · 공간 부족 또는 저장 권한을 확인하세요. 창을 닫지 말고 백업한 뒤 다시 시도하세요.");
+    }
+  },[]);
+  useEffect(() => {
+    const changed = (e:StorageEvent) => {
+      if (e.storageArea === localStorage && (!e.key || dataKeys.includes(e.key)) && dataKeys.some(key=>localStorage.getItem(key)!==baseline.current.get(key))) setExternal(true);
+    };
+    const draftConflict=()=>setDraftNotice("다른 창의 초안이 있어 이 창에서만 편집합니다. 닫기 전에 내용을 저장하세요.");
+    window.addEventListener("assistant-draft-conflict",draftConflict);
+    const draftFailed = () => setDraftNotice("임시 저장 실패 · 작성 내용을 복사해 두고 저장공간을 확인하세요.");
+    window.addEventListener("storage",changed);
+    window.addEventListener("assistant-draft-failed",draftFailed);
+    return () => {window.removeEventListener("storage",changed);window.removeEventListener("assistant-draft-failed",draftFailed);window.removeEventListener("assistant-draft-conflict",draftConflict);};
+  },[]);
+  useEffect(() => {
+    if (!problem && !draftNotice) return;
+    const warn = (e:BeforeUnloadEvent) => {e.preventDefault();e.returnValue=true;};
+    window.addEventListener("beforeunload",warn);
+    return ()=>window.removeEventListener("beforeunload",warn);
+  },[problem,draftNotice]);
+  useEffect(() => {
+    latest.current = snapshot;
+    if (!storageReady) return;
+    let live = true;
+    void locked(()=>{
+      if (!live) return;
+      persist(snapshot,baseline.current);
+      setUsed(usageKiB());
+      setProblem("");
+      setExternal(false);
+    }).catch(error=>{if(live) reportFailure(error);});
+    return ()=>{live=false;};
+  },[snapshot,storageReady,retry,reportFailure]);
   useEffect(() => {
     const loadSavedData = window.setTimeout(() => {
+      try {
+      baseline.current=readBaseline();
+      for(const field of fields) {
+        const raw=baseline.current.get(storageKey(field));
+        if(raw==null) continue;
+        const value=JSON.parse(raw);
+        if (!value || (field==="weatherLocation" || field==="appSettings" ? typeof value!=="object" || Array.isArray(value) : !Array.isArray(value) || value.some(row=>!row || typeof row!=="object"))) throw new Error("shape");
+      }
       const savedMemos = window.localStorage.getItem("my-assistant-memos");
       const savedWork = window.localStorage.getItem("my-assistant-work");
       const savedEvents = window.localStorage.getItem("my-assistant-events");
@@ -5041,7 +5287,7 @@ export default function Home() {
       try {
         if (savedChargers) {
           const saved = JSON.parse(savedChargers) as ChargerFavorite[];
-          setChargers(defaultChargers.map((base) => ({ ...base, ...(saved.find((item) => item.id === base.id) ?? {}) })));
+          setChargers([...defaultChargers.map((base) => ({ ...base, ...(saved.find((item) => item.id === base.id) ?? {}) })), ...saved.filter(item=>!defaultChargers.some(base=>base.id===item.id))]);
         }
       } catch {
         /* 기본 충전소 유지 */
@@ -5053,53 +5299,10 @@ export default function Home() {
         /* 빈 맛집 목록 유지 */
       }
       setStorageReady(true);
-    }, 0);
-    return () => window.clearTimeout(loadSavedData);
-  }, []);
-  useEffect(() => {
-    if (storageReady)
-      window.localStorage.setItem("my-assistant-memos", JSON.stringify(memos));
-  }, [memos, storageReady]);
-  useEffect(() => {
-    if (storageReady)
-      window.localStorage.setItem(
-        "my-assistant-work",
-        JSON.stringify(workItems),
-      );
-  }, [workItems, storageReady]);
-  useEffect(() => {
-    if (storageReady)
-      window.localStorage.setItem(
-        "my-assistant-events",
-        JSON.stringify(events),
-      );
-  }, [events, storageReady]);
-  useEffect(() => {
-    if (storageReady)
-      window.localStorage.setItem(
-        "my-assistant-weather-location",
-        JSON.stringify(weatherLocation),
-      );
-  }, [weatherLocation, storageReady]);
-  useEffect(() => {
-    if (storageReady)
-      window.localStorage.setItem(
-        "my-assistant-saved-weather-locations",
-        JSON.stringify(savedWeatherLocations),
-      );
-  }, [savedWeatherLocations, storageReady]);
-  useEffect(() => {
-    if (storageReady)
-      window.localStorage.setItem("my-assistant-chargers", JSON.stringify(chargers));
-  }, [chargers, storageReady]);
-  useEffect(() => {
-    if (storageReady)
-      window.localStorage.setItem("my-assistant-restaurants", JSON.stringify(restaurants));
-  }, [restaurants, storageReady]);
-  useEffect(() => {
-    if (storageReady)
-      window.localStorage.setItem("my-assistant-settings", JSON.stringify(appSettings));
-  }, [appSettings, storageReady]);
+      } catch {setProblem("저장 자료를 읽지 못해 자동 저장을 중단했어요. 기존 자료는 덮어쓰지 않습니다.");}
+    },0);
+    return ()=>window.clearTimeout(loadSavedData);
+  },[]);
   useEffect(() => {
     if (!storageReady) return;
     const purgeExpiredCompleted = () => {
@@ -5206,9 +5409,13 @@ export default function Home() {
     try {
       const password = await requestBackupPassword("create");
       if (password === null) return;
-      backup = await encryptBackup(createBackupPayload(), password);
+      const original=createBackupPayload();
+      validateBackup(original);
+      backup = await encryptBackup(original, password);
+      const checked=await decryptBackup(backup,password);
+      if(JSON.stringify(original)!==JSON.stringify(checked)) throw new Error("verification");
     } catch {
-      window.alert("암호화하지 못해 파일을 저장하지 않았어요. 최신 브라우저의 HTTPS 화면에서 다시 시도해 주세요.");
+      window.alert("백업 자료 검사 또는 암호화 검증에 실패해 파일을 저장하지 않았어요. 최신 브라우저의 HTTPS 화면에서 다시 시도해 주세요.");
       return;
     }
     const fileName = `나의비서-암호화백업-${localDateKey()}.json`;
@@ -5255,7 +5462,32 @@ export default function Home() {
     const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
     const link = document.createElement("a"); link.href = url; link.download = `나의비서-기록-${localDateKey()}.txt`; link.click(); URL.revokeObjectURL(url);
   };
-  const importData = async (file: File) => {
+    const applyRestore = async (before: BackupPayload, next: BackupPayload, mode:string, undo=false) => {
+    validateBackup(next);
+    if (!storageReady || problem || external || latest.current !== snapshot) {
+      window.alert("자료가 변경됐거나 저장이 보류 중입니다. 저장 상태를 확인한 뒤 다시 시도하세요.");return;
+    }
+    if (!window.confirm(mode + " 전 비교 · 휴지통 포함\n" + comparison(before,next) + "\n\n" +
+      (undo ? "현재 변경을 버리고 직전 사본으로 돌아갈까요?" : "현재 자료를 기기에 복구용으로 한 번 보관합니다. 계속할까요?"))) return;
+    try {
+      await locked(()=>{
+        if (latest.current !== snapshot) throw new Error("conflict");
+        persist(next,baseline.current,undo ? null : JSON.stringify(before));
+      });
+    } catch(error) {
+      reportFailure(error);
+      window.alert("복원을 중단했습니다. 다른 창의 변경 또는 저장공간을 확인하세요.");return;
+    }
+    setHasRestoreSafetyCopy(!undo);
+    setMemos(next.memos);setWorkItems(next.workItems);setEvents(next.events);
+    if(next.weatherLocation) setWeatherLocation(next.weatherLocation);
+    if(next.savedWeatherLocations) setSavedWeatherLocations(next.savedWeatherLocations);
+    if(next.chargers) setChargers(next.chargers);
+    if(next.restaurants) setRestaurants(next.restaurants);
+    if(next.appSettings) setAppSettings(next.appSettings);
+    window.alert(mode + " 완료 · 기기 저장을 확인했어요.");
+  };
+  const importData = async (file: File, inspect=false) => {
     try {
       if (file.size > 64 * 1024 * 1024) {
         window.alert("백업 파일은 64MB 이하만 복원할 수 있어요.");
@@ -5273,14 +5505,7 @@ export default function Home() {
         }
       }
       const backup = payload as BackupPayload;
-      if (
-        backup.app !== "personal-assistant-app" ||
-        backup.version !== 1 ||
-        !Array.isArray(backup.memos) ||
-        !Array.isArray(backup.workItems) ||
-        !Array.isArray(backup.events)
-      )
-        throw new Error("invalid backup");
+      validateBackup(backup);
       const counts = [
         `일반 메모 ${backup.memos.length}개`,
         `업무·생활 메모 ${backup.workItems.length}개`,
@@ -5288,6 +5513,10 @@ export default function Home() {
         `맛집 ${backup.restaurants?.length ?? 0}곳`,
         `날씨 위치 ${backup.savedWeatherLocations?.length ?? (backup.weatherLocation ? 1 : 0)}곳`,
       ].join(" · ");
+      if(inspect) {
+        window.alert("백업 검사 통과 · 자료를 변경하지 않았습니다.\n"+counts+"\n\n현재 → 파일\n"+comparison(createBackupPayload(),backup));
+        return;
+      }
       const selectedMode = window.prompt(
         `${file.name}\n${counts}\n\n복원 방식을 입력하세요.\n- 합치기: 기존 자료를 유지하고 중복을 제외\n- 교체: 현재 자료를 파일 내용으로 교체\n\n'합치기' 또는 '교체'`,
         "합치기",
@@ -5298,12 +5527,6 @@ export default function Home() {
         window.alert("복원 방식은 '합치기' 또는 '교체'로 입력해 주세요.");
         return;
       }
-
-      window.localStorage.setItem(
-        "my-assistant-pre-restore-backup",
-        JSON.stringify(createBackupPayload()),
-      );
-      setHasRestoreSafetyCopy(true);
 
       const mergeRecords = <T extends { id: number }>(
         current: T[],
@@ -5326,73 +5549,46 @@ export default function Home() {
       };
       const restoredMemos = retainRecentCompleted(
         backup.memos,
-        backup.appSettings?.autoDeleteCompletedMemos ?? appSettings.autoDeleteCompletedMemos,
+        mode==="교체" ? backup.appSettings?.autoDeleteCompletedMemos ?? appSettings.autoDeleteCompletedMemos : appSettings.autoDeleteCompletedMemos,
       );
       const restoredEvents = retainCompletedEvents(backup.events.map(normalizeCalendarEvent));
       const restoredRestaurants = (backup.restaurants ?? []).map(normalizeRestaurant);
+      const before = createBackupPayload();
+      const next = {...before};
       if (mode === "교체") {
-        setMemos(restoredMemos);
-        setWorkItems(backup.workItems);
-        setEvents(restoredEvents);
-        if (backup.weatherLocation) setWeatherLocation(backup.weatherLocation);
-        if (backup.savedWeatherLocations) setSavedWeatherLocations(backup.savedWeatherLocations);
-        if (backup.chargers) setChargers(backup.chargers);
-        if (backup.restaurants) setRestaurants(restoredRestaurants);
-        if (backup.appSettings)
-          setAppSettings((current) => ({ ...current, ...backup.appSettings }));
+        next.memos=restoredMemos;next.workItems=backup.workItems;next.events=restoredEvents;
+        if(backup.weatherLocation) next.weatherLocation=backup.weatherLocation;
+        if(backup.savedWeatherLocations) next.savedWeatherLocations=backup.savedWeatherLocations;
+        if(backup.chargers) next.chargers=backup.chargers;
+        if(backup.restaurants) next.restaurants=restoredRestaurants;
+        next.appSettings={...appSettings,...backup.appSettings};
       } else {
-        setMemos((current) => mergeRecords(current, restoredMemos, (item) =>
-          JSON.stringify([item.title, item.content, item.category, item.completed, item.deleted]),
-        ));
-        setWorkItems((current) => mergeRecords(current, backup.workItems, (item) =>
-          JSON.stringify([item.title, item.details, item.project, item.completed, item.archived]),
-        ));
-        setEvents((current) => mergeRecords(current, restoredEvents, (item) =>
-          JSON.stringify([item.title, item.date, item.time, item.content, item.repeatYearly, item.deleted]),
-        ));
-        setRestaurants((current) => mergeRecords(current, restoredRestaurants, (item) =>
-          JSON.stringify([item.name, item.address]),
-        ));
-        if (backup.savedWeatherLocations)
-          setSavedWeatherLocations((current) => {
-            const keys = new Set(current.map((item) => `${item.name}|${item.latitude}|${item.longitude}`));
-            return [...current, ...backup.savedWeatherLocations!.filter((item) => {
-              const key = `${item.name}|${item.latitude}|${item.longitude}`;
-              if (keys.has(key)) return false;
-              keys.add(key);
-              return true;
-            })];
-          });
-        if (backup.chargers)
-          setChargers((current) => mergeRecords(current, backup.chargers!, (item) =>
-            JSON.stringify([item.name, item.address]),
-          ));
+        next.memos=mergeRecords(memos,restoredMemos,x=>JSON.stringify([x.title,x.content,x.category,x.completed,x.deleted]));
+        next.workItems=mergeRecords(workItems,backup.workItems,x=>JSON.stringify([x.title,x.details,x.project,x.completed,x.archived]));
+        next.events=mergeRecords(events,restoredEvents,x=>JSON.stringify([x.title,x.date,x.time,x.content,x.repeatYearly,x.deleted]));
+        next.restaurants=mergeRecords(restaurants,restoredRestaurants,x=>JSON.stringify([x.name,x.address]));
+        const placeKey = (x:WeatherLocation)=>JSON.stringify([x.name,x.latitude,x.longitude]);
+        const known=new Set(savedWeatherLocations.map(placeKey));
+        next.savedWeatherLocations=[...savedWeatherLocations,...(backup.savedWeatherLocations??[]).filter(x=>{
+          if(known.has(placeKey(x))) return false;
+          known.add(placeKey(x));return true;
+        })];
+        next.chargers=mergeRecords(chargers,backup.chargers??[],x=>JSON.stringify([x.name,x.address]));
       }
-      window.alert(`백업 파일을 기존 자료에 ${mode === "교체" ? "교체" : "합쳐"} 복원했습니다.`);
-    } catch {
-      window.alert("이 앱에서 만든 올바른 백업 파일이 아닙니다.");
+      await applyRestore(before,next,mode);
+    } catch(error) {
+      window.alert(error instanceof Error && error.message.startsWith("invalid:") ? "백업 검사 실패 · " + error.message.slice(8) : "파일을 읽을 수 없어요. 백업 형식을 확인해 주세요.");
     }
   };
-  const restoreSafetyCopy = () => {
+  const restoreSafetyCopy = async () => {
     try {
-      const raw = window.localStorage.getItem("my-assistant-pre-restore-backup");
-      if (!raw) throw new Error("missing safety copy");
-      const backup = JSON.parse(raw) as BackupPayload;
-      if (!window.confirm("직전 복원 전의 데이터로 되돌릴까요?")) return;
-      setMemos(backup.memos);
-      setWorkItems(backup.workItems);
-      setEvents(backup.events.map(normalizeCalendarEvent));
-      if (backup.weatherLocation) setWeatherLocation(backup.weatherLocation);
-      if (backup.savedWeatherLocations) setSavedWeatherLocations(backup.savedWeatherLocations);
-      if (backup.chargers) setChargers(backup.chargers);
-      if (backup.restaurants) setRestaurants(backup.restaurants.map(normalizeRestaurant));
-      if (backup.appSettings) setAppSettings(backup.appSettings);
-      window.localStorage.removeItem("my-assistant-pre-restore-backup");
-      setHasRestoreSafetyCopy(false);
-      window.alert("직전 복원 전의 데이터로 되돌렸습니다.");
-    } catch {
-      window.alert("되돌릴 복구용 사본을 읽지 못했어요.");
-    }
+      const raw=localStorage.getItem(safetyKey);
+      if(!raw || raw!==baseline.current.get(safetyKey)) throw new Error();
+      const backup=JSON.parse(raw) as BackupPayload;
+      validateBackup(backup);
+      const before=createBackupPayload();
+      await applyRestore(before,{...before,...backup,events:backup.events.map(normalizeCalendarEvent),restaurants:backup.restaurants?.map(normalizeRestaurant)??restaurants},"되돌리기",true);
+    } catch {window.alert("복구용 사본을 확인할 수 없어요.");}
   };
   const importRestaurantData = async (file: File) => {
     const restaurantCategoryValues = new Set(
@@ -5510,7 +5706,7 @@ export default function Home() {
   };
   const views = {
     home: (
-      <HomeView
+      <HomeView workItems={workItems} setMemos={setMemos} setWorkItems={setWorkItems}
         go={navigateTab}
         memos={memos}
         events={shownEvents}
@@ -5534,6 +5730,8 @@ export default function Home() {
     charge: <ChargerView chargers={chargers} setChargers={setChargers} />,
     restaurants: (
       <RestaurantMapView
+        searchRegion={appSettings.restaurantSearchRegion??""}
+        setSearchRegion={region=>setAppSettings(current=>({...current,restaurantSearchRegion:region}))}
         restaurants={restaurants}
         setRestaurants={setRestaurants}
         sharedFiles={sharedRestaurantFiles}
@@ -5571,9 +5769,35 @@ export default function Home() {
   };
   return (
     <main className="app-shell">
+      <style>{`
+        .note-tools,.today-notes article,.note-phone{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}
+        .note-tools button,.today-notes button,.note-links button,.note-links a{border:0;border-radius:10px;padding:9px;background:#edf5f0;color:#24533e;font-size:13px;overflow-wrap:anywhere}
+        .today-notes article button:first-child{min-width:0;flex:1;display:grid;text-align:left;gap:4px}
+        .today-note-hint,.today-notes p,.note-links{font-size:12px;line-height:1.5;color:#52685e}
+        .work-links{grid-column:2/-1;min-width:0}.work-links:empty{display:none}
+        .note-links summary{padding:7px 0;cursor:pointer;color:#24644f}
+        .note-links>div{display:grid;gap:6px;min-width:0;overflow-wrap:anywhere}
+        .note-links a,.note-links button{white-space:normal;text-align:left;min-width:0}
+        .work-menu-popover button{font-size:13px;min-height:38px}
+        .view-content aside button{padding:7px;border-radius:8px;background:#fff;margin-top:6px;color:#65320e}
+      `}</style>
       <section className="phone-screen">
         <div className="view-content" key={tab}>
-          {views[tab]}
+          {draftNotice && <aside role="status" style={{background:"#fff1d8",color:"#713610",fontSize:13,padding:10}}>{draftNotice} <button onClick={()=>setDraftNotice("")}>확인</button></aside>}
+          {(problem || external || (!dismissed && used >= 4096)) && (
+            <aside role="alert" style={{position:"sticky",top:0,zIndex:65,padding:12,fontSize:13,lineHeight:1.5,borderRadius:14,background:"#fff1d8",color:"#713610",border:"1px solid #daa760"}}>
+              <strong>{problem || (external ? "다른 창의 자료가 변경됐어요. 새로고침 후 편집하세요." : "저장공간 부족 주의 · 지금 백업을 권장합니다.")}</strong>
+              <div>브라우저 저장량 약 {(used/1024).toFixed(1)} MiB · 기기별 한도 다름</div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:12}}>
+                {storageReady && <button onClick={exportData}>이 창 백업</button>}
+                {problem && storageReady && !external && <button onClick={()=>setRetry(n=>n+1)}>다시 저장</button>}
+                {(external || !storageReady) && <button onClick={()=>{if(window.confirm("이 창에만 있는 변경은 사라집니다. 백업 후 새로고침할까요?")) window.location.reload();}}>새로고침</button>}
+                {!external && !problem && <button onClick={()=>setDismissed(true)}>닫기</button>}
+              </div>
+            </aside>
+          )}
+          {tab==="more" && storageReady && <small>로컬 저장량 약 {used} KiB · 4 MiB부터 사전 알림</small>}
+          {storageReady && views[tab]}
         </div>
         <nav className="bottom-nav" aria-label="주요 메뉴">
           {menuItems.map((item) => (
