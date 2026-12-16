@@ -228,6 +228,7 @@ type Memo = {
 const sampleMemos: Memo[] = [];
 
 type WorkItem = {
+  revisions?: { title: string; savedAt: string }[];
   id: number;
   title: string;
   details: string;
@@ -1763,6 +1764,7 @@ function WorkView({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [search, setSearch] = useState("");
+  const [menuAbove, setMenuAbove] = useState(false);
   const [menuId, setMenuId] = useState<number | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
@@ -1770,17 +1772,17 @@ function WorkView({
   const [undoMove, setUndoMove] = useState<{
     id: number;
     from: "work" | "life";
+    project: string;
   } | null>(null);
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const dragSourceId = useRef<number | null>(null);
   const dragTargetId = useRef<number | null>(null);
   const dragAfterTarget = useRef(false);
-  const skipInitialDraftSave = useRef(true);
   const skipInitialTabSave = useRef(true);
   const workPreferencesLoaded = useRef(false);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const isLifeItem = (item: WorkItem) => item.project === "생활";
-  const activeLabel = filter === "life" ? "생활 메모" : "업무 메모";
+  const activeLabel = filter === "trash" ? "휴지통" : filter === "life" ? "생활 메모" : "업무 메모";
   const categoryItems = items.filter((item) => {
     if (filter === "trash") return item.archived;
     if (item.archived) return false;
@@ -1797,9 +1799,11 @@ function WorkView({
         ...searchedItems.filter((item) => item.pinned && item.completed),
         ...searchedItems.filter((item) => !item.pinned && item.completed),
       ];
-  const visibleItems = filter === "trash" || showCompleted
+  const searching = Boolean(search.trim());
+  const visibleItems = filter === "trash" || showCompleted || searching
     ? orderedItems
     : orderedItems.filter((item) => !item.completed);
+  const moved = undoMove && items.find((item) => item.id === undoMove.id && !item.archived);
   const completedCount = categoryItems.filter((item) => item.completed).length;
   const visibleItemsRef = useRef<WorkItem[]>(visibleItems);
   useEffect(() => { visibleItemsRef.current = visibleItems; }, [visibleItems]);
@@ -1818,7 +1822,10 @@ function WorkView({
         const editDraft = JSON.parse(
           localStorage.getItem("my-assistant-work-edit-draft") || "null",
         ) as { id?: number; title?: string } | null;
-        if (editDraft?.id && items.some((item) => item.id === editDraft.id)) {
+        const draftItem = items.find((item) => item.id === editDraft?.id && !item.archived);
+        if (draftItem && editDraft?.id && typeof editDraft.title === "string") {
+          setFilter(draftItem.project === "생활" ? "life" : "work");
+          if (draftItem.completed) setShowCompleted(true);
           setEditingId(editDraft.id);
           setEditTitle(editDraft.title || "");
         }
@@ -1831,10 +1838,7 @@ function WorkView({
   }, [items]);
 
   useEffect(() => {
-    if (skipInitialDraftSave.current) {
-      skipInitialDraftSave.current = false;
-      return;
-    }
+    if (!workPreferencesLoaded.current) return;
     localStorage.setItem("my-assistant-work-drafts", JSON.stringify(quickDrafts));
   }, [quickDrafts]);
 
@@ -1890,6 +1894,7 @@ function WorkView({
     setCurrentDraft("");
   };
   const openEditItem = (item: WorkItem) => {
+    if (editingId !== null && !window.confirm("편집 중인 메모의 변경 내용을 버리고 다른 메모를 열까요?")) return;
     setEditingId(item.id);
     setEditTitle(item.title);
     setMenuId(null);
@@ -1899,7 +1904,13 @@ function WorkView({
     setItems((current) =>
       current.map((item) =>
         item.id === editingId
-          ? { ...item, title: editTitle.trim(), updatedAt: new Date().toISOString() }
+          ? item.title === editTitle.trim() ? item : {
+              ...item,
+              title: editTitle.trim(),
+              revisions: [{ title: item.title, savedAt: new Date().toISOString() },
+                ...(Array.isArray(item.revisions) ? item.revisions : [])].slice(0, 5),
+              updatedAt: new Date().toISOString(),
+            }
           : item,
       ),
     );
@@ -1944,6 +1955,9 @@ function WorkView({
   };
   const moveToOtherTab = (item: WorkItem) => {
     const from = isLifeItem(item) ? "life" : "work";
+    const route = from === "life" ? "생활 메모 → 업무 메모" : "업무 메모 → 생활 메모";
+    setMenuId(null);
+    if (!window.confirm(`${route}\n\n“${item.title}”\n\n이 메모를 옮길까요? 고정과 완료 상태는 유지됩니다.`)) return;
     setItems((current) =>
       current.map((work) =>
         work.id === item.id
@@ -1955,15 +1969,14 @@ function WorkView({
           : work,
       ),
     );
-    setUndoMove({ id: item.id, from });
-    setMenuId(null);
+    setUndoMove({ id: item.id, from, project: item.project });
   };
   const undoLastMove = () => {
     if (!undoMove) return;
     setItems((current) =>
       current.map((item) =>
         item.id === undoMove.id
-          ? { ...item, project: undoMove.from === "life" ? "생활" : "업무" }
+          ? { ...item, project: undoMove.project, updatedAt: new Date().toISOString() }
           : item,
       ),
     );
@@ -1981,12 +1994,15 @@ function WorkView({
   useEffect(() => {
     let activeRow: HTMLElement | null = null;
     let startY = 0;
-    const stop = () => {
+    const stop = (event: PointerEvent) => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", stop);
+      document.removeEventListener("pointercancel", stop);
       if (activeRow) { activeRow.style.transform = ""; activeRow.style.visibility = ""; }
       activeRow = null;
       const sourceId = dragSourceId.current;
       const targetId = dragTargetId.current;
-      if (sourceId !== null && targetId !== null && sourceId !== targetId) setItems((current) => {
+      if (event.type === "pointerup" && sourceId !== null && targetId !== null && sourceId !== targetId) setItems((current) => {
         const source = current.find((item) => item.id === sourceId);
         const target = current.find((item) => item.id === targetId);
         if (!source || !target || Boolean(source.pinned) !== Boolean(target.pinned) || source.completed !== target.completed) return current;
@@ -2012,7 +2028,7 @@ function WorkView({
       const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".work-line");
       if (activeRow) activeRow.style.visibility = "";
       const list = target?.parentElement;
-      if (!target || !list) return;
+      if (!target || !list) { dragTargetId.current = null; return; }
       const targetIndex = Array.from(list.querySelectorAll(":scope > .work-line")).indexOf(target);
       if (targetIndex < 0 || !visibleItemsRef.current[targetIndex]) return;
       dragTargetId.current = visibleItemsRef.current[targetIndex].id;
@@ -2108,16 +2124,24 @@ function WorkView({
           placeholder={`${activeLabel} 검색`}
           aria-label={`${activeLabel} 검색`}
         />
-        {filter !== "trash" && completedCount > 0 && (
+        {!searching && filter !== "trash" && completedCount > 0 && (
           <button type="button" onClick={() => setShowCompleted((value) => !value)}>
             완료 {completedCount}개 {showCompleted ? "접기" : "보기"}
           </button>
         )}
       </div>
-      {undoMove && (
+      {searching && <div className="undo-toast" role="status">
+        {visibleItems.length}개 일치{filter !== "trash" && " · 완료 포함"}
+        <button type="button" onClick={() => setSearch("")}>검색 지우기</button>
+      </div>}
+      {undoMove && moved && (
         <div className="undo-toast">
-          다른 탭으로 옮겼어요.
-          <button type="button" onClick={undoLastMove}>되돌리기</button>
+          <span role="status" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+            {undoMove.from === "work" ? "생활" : "업무"} 메모로 이동 · {Array.from(moved.title).slice(0, 24).join("")}{Array.from(moved.title).length > 24 && "…"}
+            {moved.completed && " (완료)"}
+          </span>
+          <button type="button" style={{ flexShrink: 0 }} onClick={undoLastMove}>되돌리기</button>
+          <button type="button" aria-label="이동 안내 닫기" onClick={() => setUndoMove(null)}>✕</button>
         </div>
       )}
       <section className="work-line-list">
@@ -2141,6 +2165,22 @@ function WorkView({
               >
                 취소
               </button>
+              {Array.isArray(item.revisions) && item.revisions.length > 0 && (
+                <details style={{ gridColumn: "1 / -1", minWidth: 0 }}>
+                  <summary style={{ padding: 8 }}>수정 이력 · 최근 {item.revisions.length}건</summary>
+                  <small>이전 내용을 누르면 입력란에 불러옵니다. 저장해야 반영됩니다. 이력은 전체 백업에 포함됩니다.</small>
+                  {item.revisions.map((revision, index) => (
+                    <button type="button" key={index}
+                      style={{ display: "block", width: "100%", textAlign: "left", whiteSpace: "normal", overflowWrap: "anywhere", marginTop: 6 }}
+                      onClick={() => {
+                        if (editTitle !== item.title && !window.confirm("편집 중인 내용을 이전 내용으로 바꿀까요?")) return;
+                        setEditTitle(revision.title);
+                      }}>
+                      {new Date(revision.savedAt).toLocaleString("ko-KR")} 변경 전 · {revision.title}
+                    </button>
+                  ))}
+                </details>
+              )}
             </article>
           ) : (
             <article
@@ -2153,6 +2193,7 @@ function WorkView({
               <input
                 aria-label={`${item.title} 완료`}
                 type="checkbox"
+                disabled={filter === "trash"}
                 checked={item.completed}
                 onChange={() =>
                   setItems((current) =>
@@ -2173,6 +2214,7 @@ function WorkView({
               />
               <button
                 className="work-line-title"
+                disabled={filter === "trash"}
                 onClick={() => openEditItem(item)}
               >
                 <span>{item.pinned ? "📌 " : ""}{item.title}</span>
@@ -2183,12 +2225,16 @@ function WorkView({
                   <button
                     aria-label={`${item.title} 추가 메뉴`}
                     aria-expanded={menuId === item.id}
-                    onClick={() => setMenuId((current) => current === item.id ? null : item.id)}
+                    onClick={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setMenuAbove(window.innerHeight - rect.bottom < 245 && rect.top > 210);
+                      setMenuId((current) => current === item.id ? null : item.id);
+                    }}
                   >
                     ⋮
                   </button>
                   {menuId === item.id && (
-                    <div className="work-menu-popover">
+                    <div className="work-menu-popover" style={menuAbove ? { top: "auto", bottom: 38 } : undefined}>
                       <button onClick={() => copyItem(item)}>복사</button>
                       <button onClick={() => {
                         setItems((current) => current.map((work) => work.id === item.id ? { ...work, pinned: !work.pinned } : work));
@@ -2234,12 +2280,12 @@ function WorkView({
         {visibleItems.length === 0 && (
           <div className="empty-memos">
             <strong>
-              {filter === "trash"
+              {searching ? "검색 결과가 없어요" : filter === "trash"
                 ? "휴지통이 비어 있어요"
                 : `${activeLabel}가 없어요`}
             </strong>
             <p>
-              {filter === "trash"
+              {searching ? "검색어를 바꾸거나 다른 탭을 확인해 보세요." : filter === "trash"
                 ? "삭제한 업무·생활 메모가 여기 표시됩니다."
                 : "위 입력칸에 한 줄씩 바로 추가해 보세요."}
             </p>
