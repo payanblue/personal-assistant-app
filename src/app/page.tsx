@@ -18,7 +18,7 @@ function assistantHistoryState(state: Record<string, unknown>) {
   return { ...previous, ...state };
 }
 
-type Tab = "home" | "memo" | "work" | "calendar" | "restaurants" | "more" | "weather" | "charge";
+type Tab = "care" | "home" | "memo" | "work" | "calendar" | "restaurants" | "more" | "weather" | "charge";
 type VoiceKind = "memo" | "work" | "calendar";
 
 type SpeechRecognitionResultEventLike = Event & {
@@ -281,6 +281,7 @@ type BackupPayload = {
   chargers?: ChargerFavorite[];
   restaurants?: Restaurant[];
   appSettings?: AppSettings;
+  care?:CareItem[];
 };
 
 type AppSettings = {
@@ -295,7 +296,12 @@ const defaultAppSettings: AppSettings = {
   autoDeleteCompletedMemos: false,
 };
 
+const extraPlaces = [
+  {id:"여행지",icon:"🌊"},{id:"산책",icon:"🚶"},{id:"자전거",icon:"🚲"},{id:"주차",icon:"🅿️"},
+  {id:"충전",icon:"⚡"},{id:"사진 명소",icon:"📷"},{id:"기타 장소",icon:"📍"}
+] as const;
 type RestaurantCategory =
+  | typeof extraPlaces[number]["id"]
   | "전체"
   | "한식"
   | "국밥"
@@ -368,8 +374,10 @@ const restaurantCategories: Array<{ id: RestaurantCategory; icon: string }> = [
   { id: "기타", icon: "📍" },
 ];
 
+const allPlaceKinds=[...restaurantCategories,...extraPlaces];
+const placeGroup=(category:RestaurantCategory)=>extraPlaces.some(x=>x.id===category)?category:"맛집";
 const categoryIcon = (category: RestaurantCategory) =>
-  restaurantCategories.find((item) => item.id === category)?.icon ?? "📍";
+  allPlaceKinds.find((item) => item.id === category)?.icon ?? "📍";
 
 function normalizeRestaurant(restaurant: LegacyRestaurant): Restaurant {
   if (restaurant.category !== "국밥·면") return restaurant as Restaurant;
@@ -695,11 +703,11 @@ const menuItems: { icon: string; label: string; id: Tab }[] = [
   { icon: "⌂", label: "홈", id: "home" },
   { icon: "✎", label: "메모", id: "memo" },
   { icon: "✓", label: "업무", id: "work" },
-  { icon: "●", label: "맛집 지도", id: "restaurants" },
+  { icon: "●", label: "내 장소", id: "restaurants" },
   { icon: "•••", label: "더보기", id: "more" },
 ];
 
-const validTabs: Tab[] = [
+const validTabs: Tab[] = ["care",
   "home", "memo", "work", "calendar", "restaurants", "more", "weather", "charge",
 ];
 
@@ -1372,6 +1380,7 @@ function HomeView({
         {!memos.some((item) => item.todayDate === today && !item.deleted && !item.completed) && !workItems.some((item) => item.todayDate === today && !item.archived && !item.completed) && <p>오늘 볼 메모를 아직 선택하지 않았어요.</p>}
       </section>
       <section className="shortcut-grid">
+        <button onClick={()=>go("care")}><span>◷</span><strong>생활 관리</strong><small>점검·갱신 일정</small></button>
         <button onClick={() => go("memo")}>
           <span>📝</span>
           <strong>빠른 메모</strong>
@@ -1794,10 +1803,7 @@ function WorkView({
     from: "work" | "life";
     project: string;
   } | null>(null);
-  const [draggingId, setDraggingId] = useState<number | null>(null);
-  const dragSourceId = useRef<number | null>(null);
-  const dragTargetId = useRef<number | null>(null);
-  const dragAfterTarget = useRef(false);
+  const workList=useRef<HTMLElement>(null);
   const skipInitialTabSave = useRef(true);
   const workPreferencesLoaded = useRef(false);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
@@ -2039,77 +2045,127 @@ function WorkView({
     return parsed.toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" });
   };
   useEffect(() => {
-    let activeRow: HTMLElement | null = null;
-    let startY = 0;
-    const stop = (event: PointerEvent) => {
-      document.removeEventListener("pointermove", move);
-      document.removeEventListener("pointerup", stop);
-      document.removeEventListener("pointercancel", stop);
-      if (activeRow) { activeRow.style.transform = ""; activeRow.style.visibility = ""; }
-      activeRow = null;
-      const sourceId = dragSourceId.current;
-      const targetId = dragTargetId.current;
-      if (event.type === "pointerup" && sourceId !== null && targetId !== null && sourceId !== targetId) setItems((current) => {
-        const source = current.find((item) => item.id === sourceId);
-        const target = current.find((item) => item.id === targetId);
-        if (!source || !target || Boolean(source.pinned) !== Boolean(target.pinned) || source.completed !== target.completed) return current;
-        const from = current.findIndex((item) => item.id === sourceId);
-        const to = current.findIndex((item) => item.id === targetId);
-        if (from < 0 || to < 0) return current;
-        const next = [...current];
-        const [moved] = next.splice(from, 1);
-        let insertAt = to;
-        if (from < to) insertAt -= 1;
-        if (dragAfterTarget.current) insertAt += 1;
-        next.splice(insertAt, 0, moved);
-        return next;
-      });
-      dragSourceId.current = null;
-      dragTargetId.current = null;
-      setDraggingId(null);
+    const list = workList.current;
+    const pane = list?.closest<HTMLElement>(".view-content");
+    if (!list || !pane || filter==="trash" || picked || editingId!==null) return;
+    let cancel: (()=>void)|undefined;
+    const start=(event:PointerEvent)=>{
+      if(cancel || event.button!==0 || !event.isPrimary || !(event.target instanceof Element))return;
+      const row=event.target.closest(".drag-handle")?.closest<HTMLElement>(".work-line");
+      if(!row || row.parentElement!==list)return;
+      const rows=Array.from(list.querySelectorAll<HTMLElement>(":scope > .work-line"));
+      const index=rows.indexOf(row);
+      const data=visibleItemsRef.current;
+      const from=data[index];
+      if(!from || rows.length!==data.length)return;
+      event.preventDefault();
+      setMenuId(null);
+      const group=data.map((x,i)=>({x,el:rows[i]})).filter(({x})=>!!x.pinned===!!from.pinned && !!x.completed===!!from.completed);
+      if(group.length<2)return;
+      const src=group.findIndex(({el})=>el===row);
+      const id=event.pointerId;
+      const bounds=pane.getBoundingClientRect();
+      const scroll=pane.scrollTop;
+      const top=list.getBoundingClientRect().top;
+      const boxes=group.map(({el})=>el.getBoundingClientRect());
+      const gap=parseFloat(getComputedStyle(list).rowGap)||0;
+      const stride=boxes[src].height+gap;
+      let dest=src, y=event.clientY, frame=0, active=false;
+      const initial=y;
+      const targetTop=(n:number)=>n<=src?boxes[n].top:boxes[n].bottom-boxes[src].height;
+      const paint=()=>{
+        const dy=y-initial+pane.scrollTop-scroll;
+        const position=Math.max(boxes[0].top,Math.min(boxes[src].top+dy,targetTop(group.length-1)));
+        row.style.transform="translate3d(0,"+(position-boxes[src].top)+"px,0) scale(1.018)";
+        let next=dest;
+        while(next<group.length-1 && position>(targetTop(next)+targetTop(next+1))/2+3)next++;
+        while(next>0 && position<(targetTop(next)+targetTop(next-1))/2-3)next--;
+        if(next===dest)return;
+        for(let i=Math.min(dest,next);i<=Math.max(dest,next);i++){
+          if(i===src)continue;
+          const offset=i>src && i<=next?-stride:i<src && i>=next?stride:0;
+          group[i].el.style.transform=offset?"translate3d(0,"+offset+"px,0)":"";
+        }
+        dest=next;
+        list.style.setProperty("--slot-y",targetTop(dest)-top+"px");
+      };
+      const tick=()=>{
+        frame=0;
+        if(!active)return;
+        const speed=Math.min(15,Math.max(0,(y-bounds.bottom+62)/4))-Math.min(15,Math.max(0,(bounds.top+62-y)/4));
+        if(speed && (speed>0?boxes.at(-1)!.bottom+scroll-pane.scrollTop>bounds.bottom:boxes[0].top+scroll-pane.scrollTop<bounds.top)){
+          pane.scrollTop+=speed;
+          frame=requestAnimationFrame(tick);
+        }
+        paint();
+      };
+      const move=(e:PointerEvent)=>{
+        if(e.pointerId!==id)return;
+        y=e.clientY;
+        if(!active){
+          if(Math.abs(y-initial)<4)return;
+          active=true;
+          list.style.setProperty("--slot-y",boxes[src].top-top+"px");
+          list.style.setProperty("--slot-height",boxes[src].height+"px");
+          list.classList.add("sorting");
+          row.classList.add("dragging");
+        }
+        if(!frame)frame=requestAnimationFrame(tick);
+      };
+      const finish=(commit:boolean)=>{
+        if(!cancel)return;
+        cancel=undefined;
+        cancelAnimationFrame(frame);
+        row.removeEventListener("lostpointercapture",end);
+        window.removeEventListener("pointermove",move);
+        window.removeEventListener("pointerup",end);
+        window.removeEventListener("pointercancel",end);
+        window.removeEventListener("blur",abort);
+        window.removeEventListener("resize",abort);
+        document.removeEventListener("visibilitychange",abort);
+        if(row.hasPointerCapture(id))row.releasePointerCapture(id);
+        if(!active)return;
+        if(commit)paint();
+        const offset=row.getBoundingClientRect().top-(commit?targetTop(dest):boxes[src].top)-scroll+pane.scrollTop;
+        list.classList.remove("sorting");
+        row.classList.remove("dragging");
+        group.forEach(({el})=>{el.style.transform="";});
+        if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+          row.animate([{transform:"translateY("+offset+"px) scale(1.018)"},{transform:"none"}],{duration:160,easing:"ease-out"});
+        if(!commit || src===dest)return;
+        const ids=group.map(({x})=>x.id);
+        const order=[...ids];
+        order.splice(dest,0,...order.splice(src,1));
+        const positions=new Map(ids.map((key,i)=>[key,i]));
+        setItems(current=>{
+          const lookup=new Map(current.map(x=>[x.id,x]));
+          if(ids.some(key=>!lookup.has(key)))return current;
+          return current.map(x=>{
+            const slot=positions.get(x.id);
+            return slot===undefined?x:lookup.get(order[slot])!;
+          });
+        });
+      };
+      const abort=()=>finish(false);
+      const end=(e:PointerEvent)=>{
+        if(e.pointerId!==id)return;
+        if(e.type==="pointerup")y=e.clientY;
+        finish(e.type==="pointerup" && e.clientY>=bounds.top && e.clientY<=bounds.bottom);
+      };
+      row.setPointerCapture(id);
+      cancel=abort;
+      row.addEventListener("lostpointercapture",end);
+      window.addEventListener("pointermove",move);
+      window.addEventListener("pointerup",end);
+      window.addEventListener("pointercancel",end);
+      window.addEventListener("blur",abort);
+      window.addEventListener("resize",abort);
+      document.addEventListener("visibilitychange",abort);
     };
-    const move = (event: PointerEvent) => {
-      if (dragSourceId.current === null) return;
-      if (activeRow) activeRow.style.transform = `translateY(${event.clientY - startY}px) scale(1.035)`;
-      if (activeRow) activeRow.style.visibility = "hidden";
-      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".work-line");
-      if (activeRow) activeRow.style.visibility = "";
-      const list = target?.parentElement;
-      if (!target || !list) { dragTargetId.current = null; return; }
-      const targetIndex = Array.from(list.querySelectorAll(":scope > .work-line")).indexOf(target);
-      if (targetIndex < 0 || !visibleItemsRef.current[targetIndex]) return;
-      dragTargetId.current = visibleItemsRef.current[targetIndex].id;
-      dragAfterTarget.current = event.clientY > target.getBoundingClientRect().top + target.getBoundingClientRect().height / 2;
-    };
-    const start = (event: PointerEvent) => {
-      const handle = (event.target as HTMLElement).closest(".drag-handle");
-      const row = handle?.closest<HTMLElement>(".work-line");
-      const list = row?.parentElement;
-      if (!row || !list || filter === "trash" || Boolean(search.trim())) return;
-      const sourceIndex = Array.from(
-        list.querySelectorAll(":scope > .work-line"),
-      ).indexOf(row);
-      if (sourceIndex >= 0) {
-        activeRow = row;
-        startY = event.clientY;
-        row.setPointerCapture?.(event.pointerId);
-        dragSourceId.current = visibleItemsRef.current[sourceIndex].id;
-        dragTargetId.current = visibleItemsRef.current[sourceIndex].id;
-        setDraggingId(dragSourceId.current);
-        event.preventDefault();
-        document.addEventListener("pointermove", move);
-        document.addEventListener("pointerup", stop, { once: true });
-        document.addEventListener("pointercancel", stop, { once: true });
-      }
-    };
-    document.addEventListener("pointerdown", start, true);
-    return () => {
-      document.removeEventListener("pointerdown", start, true);
-      document.removeEventListener("pointermove", move);
-      document.removeEventListener("pointerup", stop);
-      document.removeEventListener("pointercancel", stop);
-    };
-  }, [filter, search, setItems]);
+    list.addEventListener("pointerdown",start);
+    return ()=>{cancel?.();list.removeEventListener("pointerdown",start);};
+  },[filter,search,colorFilter,picked,editingId,showCompleted,items,setItems]);
+
 
   return (
     <>
@@ -2214,7 +2270,7 @@ function WorkView({
           <button type="button" aria-label="이동 안내 닫기" onClick={() => setUndoMove(null)}>✕</button>
         </div>
       )}
-      <section className="work-line-list">
+      <section ref={workList} className="work-line-list">
         {visibleItems.map((item) =>
           picked ? (
             <label key={item.id} className="batch-item" style={noteStripe(item.color)}>
@@ -2261,7 +2317,7 @@ function WorkView({
           ) : (
             <article
               style={noteStripe(item.color)}
-              className={`work-line ${item.completed ? "completed" : ""} ${item.pinned ? "pinned" : ""} ${menuId === item.id ? "menu-open" : ""} ${draggingId === item.id ? "dragging" : ""}`}
+              className={`work-line ${item.completed ? "completed" : ""} ${item.pinned ? "pinned" : ""} ${menuId === item.id ? "menu-open" : ""}`}
               key={item.id}
             >
               <span className="drag-handle" aria-hidden="true">
@@ -3792,6 +3848,7 @@ function RestaurantMapView({
   const handledSharedFiles = useRef<File[] | null>(null);
   const mapPickHandlerRef = useRef<((event: { latlng: { lat: number; lng: number } }) => void) | null>(null);
   const restaurantOverlayHistoryRef = useRef(false);
+  const [placeType,setPlaceType]=useState("맛집");
   const [filter, setFilter] = useState<RestaurantCategory>("전체");
   const [mapBounds, setMapBounds] = useState<MapBounds | null>(null);
   const [savedSearch, setSavedSearch] = useState("");
@@ -3907,7 +3964,9 @@ function RestaurantMapView({
   const filteredRestaurants = useMemo(() => (filter === "전체"
     ? restaurants
     : restaurants.filter((restaurant) => restaurant.category === filter || restaurant.tags.includes(filter)))
-    .filter(validMapPoint).filter(r=>visitFilter==="전체" || (visitFilter==="재방문 희망"?r.revisit:visitFilter==="가본 곳"?r.visited:!r.visited)), [restaurants, filter,visitFilter]);
+    .filter(validMapPoint)
+    .filter(r=>placeType==="모든 장소" || (placeType==="카페"?r.category==="카페·디저트":placeGroup(r.category)===placeType))
+    .filter(r=>visitFilter==="전체" || (visitFilter==="재방문 희망"?r.revisit:visitFilter==="가본 곳"?r.visited:!r.visited)), [restaurants, filter,visitFilter,placeType]);
   const visibleRestaurants = filteredRestaurants
     .filter(item => !searchWords.length || searchWords.every(word =>
       [item.name,item.address,item.category,item.memo,...item.tags].join(" ").toLocaleLowerCase().includes(word)))
@@ -3943,8 +4002,8 @@ function RestaurantMapView({
       (error) => {
         locating.current = false;
         setLocationMessage(error.code === 1
-          ? "위치 권한이 꺼져 있어요. 지도를 움직여 맛집을 찾거나 브라우저 설정에서 허용해 주세요."
-          : "현재 위치를 확인하지 못했어요. 지도를 움직여 맛집을 확인할 수 있어요.");
+          ? "위치 권한이 꺼져 있어요. 지도를 움직여 장소를 찾거나 브라우저 설정에서 허용해 주세요."
+          : "현재 위치를 확인하지 못했어요. 지도를 움직여 장소를 확인할 수 있어요.");
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 },
     );
@@ -4074,7 +4133,7 @@ function RestaurantMapView({
     setResults([]);
     setMapPicking(false);
     setEditorOpen(true);
-    setOcrStatus("지도에서 위치를 지정했어요. 상호명과 음식 종류를 확인한 뒤 저장하세요.");
+    setOcrStatus("지도에서 위치를 지정했어요. 상호명과 장소 종류를 확인한 뒤 저장하세요.");
     if (pickedAddress !== "지도에서 직접 지정한 위치") return;
     void fetch(
       `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/api/place-search?lat=${pickedLatitude}&lon=${pickedLongitude}`,
@@ -4132,7 +4191,11 @@ function RestaurantMapView({
     setEditingId(null); setQuery(""); setResults([]); setSearchMessage(""); setName(""); setAddress("");
     setLatitude(null); setLongitude(null); setCategory("한식"); setTags(""); setMemo(""); setMapUrl(""); setRating(0); setVisited(false); setRevisit(false); setOcrStatus("");
   };
-  const openNew = () => { resetFields(); setActiveBulkId(null); openRestaurantOverlay(); };
+  const openNew = () => {
+    resetFields();
+    setCategory(extraPlaces.find(x=>x.id===placeType)?.id ?? (placeType==="카페"?"카페·디저트":placeType==="맛집"?(filter==="전체"?"한식":filter):"기타 장소"));
+    setActiveBulkId(null);openRestaurantOverlay();
+  };
   const openEdit = (restaurant: Restaurant) => {
     const oldLinkMemo = restaurant.memo.match(/^지도 공유 링크:\s*(https:\/\/\S+)\s*$/);
     setEditingId(restaurant.id); setQuery(restaurant.name); setName(restaurant.name);
@@ -4143,7 +4206,7 @@ function RestaurantMapView({
   };
   const saveRestaurant = () => {
     if (!name.trim() || !address.trim() || latitude === null || longitude === null || !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
-      window.alert("상호명을 검색한 뒤 정확한 장소를 선택해 주세요.");
+      window.alert("장소 이름을 입력하고 검색 또는 지도에서 위치를 선택해 주세요.");
       return;
     }
     const value = {
@@ -4162,11 +4225,15 @@ function RestaurantMapView({
       setOcrStatus("이 장소를 확인했어요. ‘확인한 맛집 모두 등록’을 누르면 한 번에 저장돼요.");
       return;
     }
+    const added={id:Date.now(),...value,createdAt:new Date().toISOString()};
     setRestaurants((current) => editingId === null
-      ? [{ id: Date.now(), ...value, createdAt: new Date().toISOString() }, ...current]
+      ? [added, ...current]
       : current.map((item) => item.id === editingId ? { ...item, ...value } : item));
     if (editingId !== null)
       setSelected((current) => current?.id === editingId ? { ...current, ...value } : current);
+    if(placeType!=="모든 장소" && !(placeType==="카페"&&value.category==="카페·디저트"))setPlaceType(placeGroup(value.category));
+    setSavedSearch("");
+    if(editingId===null) {setSelected(added);mapRef.current?.setView([latitude,longitude],16);}
     if (visitFilter!=="전체" || filter!=="전체") {
       if ((visitFilter==="가볼 곳" && value.visited) || (visitFilter==="가본 곳" && !value.visited) || (visitFilter==="재방문 희망" && !value.revisit)) setVisitFilter("전체");
       if(filter!=="전체" && value.category!==filter && !value.tags.includes(filter)) setFilter("전체");
@@ -4409,7 +4476,7 @@ function RestaurantMapView({
         setLongitude(resolved.longitude);
         mapRef.current?.setView([resolved.latitude, resolved.longitude], 17);
         setSearchMessage("네이버지도에서 정확한 장소를 가져왔어요.");
-        setOcrStatus("상호명·주소·정확한 위치를 가져왔어요. 음식 종류를 확인하고 저장하세요.");
+        setOcrStatus("상호명·주소·정확한 위치를 가져왔어요. 장소 종류를 확인하고 저장하세요.");
       } else {
         setOcrStatus(resolvedName
           ? "지도에서 공유한 장소예요. 검색 결과에서 위치를 선택해 주세요."
@@ -4426,8 +4493,17 @@ function RestaurantMapView({
 
   return (
     <>
-      <PageHeader title="맛집 지도" action="＋" onAction={openNew} />
-      <section className="restaurant-toolbar">
+      <PageHeader title="내 장소" action="＋" onAction={openNew} />
+      <div className="place-type">
+        <select aria-label="장소 분류" value={placeType} onChange={e=>{
+          setPlaceType(e.target.value);setFilter("전체");setSavedSearch("");setSelected(null);setVisitFilter("전체");
+        }}>
+          {["맛집","카페",...extraPlaces.map(x=>x.id),"모든 장소"].map(g=><option key={g}>{g}</option>)}
+        </select>
+        <span>{filteredRestaurants.length}곳</span>
+        <button onClick={()=>document.querySelector(".restaurant-list")?.scrollIntoView({block:"start"})}>목록 보기 ↓</button>
+      </div>
+      <section className="restaurant-toolbar" hidden={placeType!=="맛집"}>
         <div className="restaurant-filter" aria-label="음식 종류 필터">
           {restaurantCategories.map((item) => (
             <button className={filter === item.id ? "selected" : ""} onClick={() => {setFilter(item.id);setSelected(null);}} key={item.id}>
@@ -4453,7 +4529,7 @@ function RestaurantMapView({
           </section>
         ) : (
           <><button className="locate-me" onClick={locateMe}>◎ 내 위치</button>
-            {fullMap?<button className="restaurant-add-map" onClick={openPanel}>목록 {visibleRestaurants.length}곳</button>:<button className="restaurant-add-map" onClick={openNew}>＋ 맛집 등록</button>}</>
+            {fullMap?<button className="restaurant-add-map" onClick={openPanel}>목록 {visibleRestaurants.length}곳</button>:<button className="restaurant-add-map" onClick={openNew}>＋ 장소 등록</button>}</>
         )}
         {selected && !mapPicking && <div className="restaurant-map-preview">
           <button onClick={() => {if(fullMap) openPanel();else selectedCard.current?.scrollIntoView({ behavior: "smooth", block: "center" });}}>
@@ -4466,8 +4542,8 @@ function RestaurantMapView({
       {fullMap && <div className="panel-top"><strong>{filter} · {visitFilter} · {visibleRestaurants.length}곳</strong><button onClick={hidePanel}>지도로 돌아가기</button></div>}
       <p className="restaurant-location-status" role="status">{locationMessage}</p>
       {selected && (
-        <section className="restaurant-selected-card" ref={selectedCard} aria-label="선택한 맛집 정보">
-          <button className="restaurant-card-close" aria-label="맛집 정보 닫기" onClick={() => setSelected(null)}>×</button>
+        <section className="restaurant-selected-card" ref={selectedCard} aria-label="선택한 장소 정보">
+          <button className="restaurant-card-close" aria-label="장소 정보 닫기" onClick={() => setSelected(null)}>×</button>
           <div className="restaurant-selected-icon">{categoryIcon(selected.category)}</div>
           <div className="restaurant-selected-details">
             <strong>{selected.name}</strong>
@@ -4486,11 +4562,11 @@ function RestaurantMapView({
         </section>
       )}
       <section className="restaurant-list section-block">
-        <div className="section-title"><h2>{listScope === "area" ? "이 지도 주변 맛집" : "저장한 맛집 전체"}</h2><span className="count">{visibleRestaurants.length}곳</span></div>
-        <div className="restaurant-list-scope" aria-label="맛집 목록 범위">
+        <div className="section-title"><h2>{listScope === "area" ? "지도 주변 장소" : "저장한 장소 전체"}</h2><span className="count">{visibleRestaurants.length}곳</span></div>
+        <div className="restaurant-list-scope" aria-label="장소 목록 범위">
           <button className={listScope === "area" ? "active" : ""} onClick={() => setListScope("area")}>지도 주변</button>
           <button className={listScope === "all" ? "active" : ""} onClick={() => setListScope("all")}>전체 {filteredRestaurants.length}곳</button>
-          <input type="search" aria-label="저장한 맛집 검색" placeholder="저장한 맛집 · 상호, 주소, 태그, 메모" value={savedSearch} onChange={e=>setSavedSearch(e.target.value)} />
+          <input type="search" aria-label="저장한 장소 검색" placeholder="장소 이름, 주소, 태그, 메모 검색" value={savedSearch} onChange={e=>setSavedSearch(e.target.value)} />
           <small>{listScope==="area" ? "현재 지도 범위" : "전체 지역"} · {filter}{currentPosition ? " · 가까운 순" : ""} · {visibleRestaurants.length}곳</small>
         </div>
         {visibleRestaurants.length ? visibleRestaurants.map((restaurant) => (
@@ -4501,13 +4577,13 @@ function RestaurantMapView({
             </button>
             <button className="restaurant-naver" onClick={() => openRestaurantMap(restaurant)}>네이버지도</button>
           </article>
-        )) : searchWords.length ? <div className="empty-memos"><strong>일치하는 맛집이 없어요</strong><p>{listScope==="area"?"전체로 바꿔 다른 지역도 찾아보세요.":"음식 종류나 검색어를 바꿔보세요."}</p></div> : <div className="empty-memos"><strong>{listScope === "area" ? "이 지도 범위에 저장한 맛집이 없어요" : "저장한 맛집이 없어요"}</strong><p>{listScope === "area" ? "지도를 축소하거나 이동해 보세요. 전체 목록에서도 찾을 수 있어요." : "맛집을 등록하면 지도와 목록에 표시돼요."}</p></div>}
+        )) : searchWords.length ? <div className="empty-memos"><strong>일치하는 장소가 없어요</strong><p>{listScope==="area"?"전체로 바꿔 다른 지역도 찾아보세요.":"장소 종류나 검색어를 바꿔보세요."}</p></div> : <div className="empty-memos"><strong>{listScope === "area" ? "이 지도 범위에 저장한 장소이 없어요" : "저장한 장소가 없어요"}</strong><p>{listScope === "area" ? "지도를 축소하거나 이동해 보세요. 전체 목록에서도 찾을 수 있어요." : "장소를 등록하면 지도와 목록에 표시돼요."}</p></div>}
       </section>
       </div>
       {editorOpen && (
-        <div className="restaurant-editor-overlay" role="dialog" aria-modal="true" aria-label="맛집 등록" inert={screenshotPreview ? true : undefined}>
+        <div className="restaurant-editor-overlay" role="dialog" aria-modal="true" aria-label="장소 등록" inert={screenshotPreview ? true : undefined}>
           <section className="restaurant-editor">
-            <header><div><p className="eyebrow">내 맛집 지도</p><h2>{editingId === null ? "맛집 등록" : "맛집 수정"}</h2></div><button onClick={closeRestaurantOverlay}>×</button></header>
+            <header><div><p className="eyebrow">내 장소</p><h2>{editingId === null ? "장소 등록" : "장소 수정"}</h2></div><button onClick={closeRestaurantOverlay}>×</button></header>
             <label>검색 지역 · 캡처 후보 필터
               <select value={searchRegion} disabled={identifying} onChange={e=>{
                 setSearchRegion(e.target.value);
@@ -4571,15 +4647,15 @@ function RestaurantMapView({
               <button className="cancel" onClick={closeRestaurantOverlay}>닫기</button>
             </div>}
             {(bulkItems.length === 0 || activeBulkId !== null || editingId !== null) && <>
-            <label>{activeBulkId !== null ? "이 캡처의 상호명" : "저장할 상호명"}<input value={name} onChange={(event) => setName(event.target.value)} placeholder="예: 모도리식탁" autoFocus /></label>
+            <label>{activeBulkId !== null ? "이 캡처의 상호명" : "저장할 장소 이름"}<input value={name} onChange={(event) => setName(event.target.value)} placeholder="예: 모도리식탁" autoFocus /></label>
             <label>주소 또는 위치 검색<div className="restaurant-search-row"><input value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void searchPlace(); }} placeholder="예: 옥현로46번길 9-12" /><button onClick={() => void searchPlace()} disabled={searching}>{searching ? "검색 중" : "검색"}</button></div></label>
             {searchMessage && <p className="restaurant-search-message">{searchMessage}</p>}
             {results.length > 0 && <div className="restaurant-search-results">{results.map((result) => <button onClick={() => chooseResult(result)} key={`${result.lat}-${result.lon}`}><strong>{result.display_name.split(",")[0]}</strong><small>{result.display_name}</small></button>)}</div>}
             {results.length === 0 && query.trim() && <button className="restaurant-map-pick" onClick={() => openNaverMap(query)}>네이버지도에서 이 이름 검색</button>}
-            {results.length === 0 && query.trim() && <button className="restaurant-map-pick" onClick={pickPlaceOnMap}>📍 검색이 안 되면 지도에서 위치 직접 선택</button>}
+            <button className="restaurant-map-pick" onClick={pickPlaceOnMap}>📍 지도에서 위치 직접 선택</button>
             {latitude !== null && longitude !== null && <div className="chosen-place-label"><strong>선택한 위치</strong><small>{address}</small></div>}
-            <label>음식 종류<select value={category} onChange={(event) => setCategory(event.target.value as Exclude<RestaurantCategory, "전체">)}>{restaurantCategories.filter((item) => item.id !== "전체").map((item) => <option key={item.id} value={item.id}>{item.icon} {item.id}</option>)}</select></label>
-            <label>상세 태그<input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="국밥, 짬뽕, 수제버거처럼 쉼표로 구분" /></label>
+            <label>장소 종류<select value={category} onChange={(event) => setCategory(event.target.value as Exclude<RestaurantCategory, "전체">)}>{allPlaceKinds.filter((item) => item.id !== "전체").map((item) => <option key={item.id} value={item.id}>{item.icon} {item.id}</option>)}</select></label>
+            <label>상세 태그<input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="예) 바다 전망, 무료 주차" /></label>
             <label>내 별점<div className="restaurant-rating" role="group" aria-label="내 별점">
               <button type="button" className="rating-adjust" aria-label="별점 0.5점 내리기" onClick={() => setRating((current) => Math.max(0, current - 0.5))}>−</button>
               <div className="restaurant-rating-readout" aria-live="polite">
@@ -4594,7 +4670,7 @@ function RestaurantMapView({
               <option>가볼 곳</option><option>가본 곳</option><option>재방문 희망</option>
             </select></label>
             <footer>
-              {editingId !== null && <button className="danger" onClick={() => { if (window.confirm("이 맛집을 삭제할까요?")) { setRestaurants((current) => current.filter((item) => item.id !== editingId)); setSelected(null); closeRestaurantOverlay(); } }}>삭제</button>}
+              {editingId !== null && <button className="danger" onClick={() => { if (window.confirm("이 장소를 삭제할까요?")) { setRestaurants((current) => current.filter((item) => item.id !== editingId)); setSelected(null); closeRestaurantOverlay(); } }}>삭제</button>}
               <button className="cancel" onClick={() => { if (activeBulkId !== null) { setActiveBulkId(null); resetFields(); } else closeRestaurantOverlay(); }}>취소</button><button onClick={saveRestaurant}>{activeBulkId !== null ? "이 장소 확인 완료" : "저장"}</button>
             </footer>
             </>}
@@ -4615,7 +4691,79 @@ function RestaurantMapView({
   );
 }
 
+type CareItem={id:number;title:string;group:string;due:string;months:number;lead:number;memo:string;done?:boolean;anchor?:number;history:{date:string;due:string}[]};
+function validCareDate(s:string){
+  return typeof s==="string" && /^\d{4}-\d\d-\d\d$/.test(s) && localDateKey(new Date(s+"T12:00:00"))===s;
+}
+function validCare(rows:CareItem[]){
+  return Array.isArray(rows) && rows.every(x=>x && Number.isSafeInteger(x.id) && typeof x.title==="string" && typeof x.memo==="string" && typeof x.group==="string" && validCareDate(x.due) &&
+    Number.isInteger(x.months) && x.months>=0 && x.months<=120 && Number.isInteger(x.lead) && x.lead>=0 && x.lead<=365 &&
+    (x.done===undefined||typeof x.done==="boolean") && (x.anchor===undefined || (Number.isInteger(x.anchor)&&x.anchor>=1&&x.anchor<=31)) &&
+    Array.isArray(x.history) && x.history.every(h=>h&&validCareDate(h.due)&&validCareDate(h.date))) && new Set(rows.map(x=>x.id)).size===rows.length;
+}
+function careDays(due:string,today:string){return Math.round((Date.parse(due)-Date.parse(today))/86400000);}
+function careTime(row:CareItem,today:string){
+  const n=careDays(row.due,today);
+  return row.done?"완료":n===0?"오늘":n<0?(-n)+"일 지남":"D-"+n;
+}
+function nextCareDate(row:CareItem){
+  const [year,month,day]=row.due.split("-").map(Number);
+  const index=month-1+row.months;
+  return localDateKey(new Date(year,index,Math.min(row.anchor??day,new Date(year,index+1,0).getDate()),12));
+}
+function CareView({rows,change,today}:{rows:CareItem[];change:React.Dispatch<React.SetStateAction<CareItem[]>>;today:string}){
+  const [draft,setDraft]=useState<CareItem|null>(null);
+  const [scope,setScope]=useState("진행 중");
+  const [term,setTerm]=useState("");
+  const shown=rows.filter(row=>(scope==="완료"?row.done:!row.done && (scope!=="알림" || careDays(row.due,today)<=row.lead)) &&
+      [row.title,row.group,row.memo].join(" ").toLowerCase().includes(term.trim().toLowerCase())).sort((a,b)=>a.due.localeCompare(b.due));
+  const edit=(item?:CareItem)=>{
+    setDraft(item??{id:0,title:"",group:"자동차",due:today,months:0,lead:7,memo:"",history:[]});
+    document.querySelector(".view-content")?.scrollTo(0,0);
+  };
+  const update=(item:CareItem)=>change(all=>all.map(r=>r.id===item.id?item:r));
+  const finish=(row:CareItem)=>{
+    const next=row.months?nextCareDate(row):"";
+    if(next && !validCareDate(next)){window.alert("다음 날짜를 계산할 수 없어요. 예정일을 확인하세요.");return;}
+    if(!window.confirm(row.title+" · "+row.due+" 일정을 완료할까요?"+(next?"\n다음 예정일 "+next:"")))return;
+    update({...row,due:next||row.due,anchor:row.anchor??Number(row.due.slice(-2)),done:!next,history:[{date:today,due:row.due},...row.history]});
+  };
+  return <>
+    <PageHeader title="생활 관리" action={draft?undefined:"＋"} onAction={()=>edit()}/>
+    {draft?<form className="record-form" onSubmit={e=>{
+      e.preventDefault();
+      if(!draft.title.trim()||!validCareDate(draft.due))return;
+      const item={...draft,id:draft.id||Date.now(),title:draft.title.trim()};
+      if(draft.id)update(item);else change(all=>[item,...all]);
+      setScope(item.done?"완료":"진행 중");setTerm("");setDraft(null);
+    }}>
+      <label>관리 항목<input required autoFocus placeholder="예) 캐스퍼 에어컨 필터 교체" value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>
+      <label>분류<select value={draft.group} onChange={e=>setDraft({...draft,group:e.target.value})}>{["자동차","보험·계약","구독·결제","집·가전","건강","기타"].map(g=><option key={g}>{g}</option>)}</select></label>
+      <label>다음 예정일<input type="date" min="1900-01-01" max="9999-12-31" required value={draft.due} onChange={e=>setDraft({...draft,due:e.target.value,anchor:undefined})}/></label>
+      <label>반복 주기<select value={draft.months} onChange={e=>setDraft({...draft,months:Number(e.target.value)})}>{[0,1,2,3,4,6,12,24,36,48,60].map(n=><option key={n} value={n}>{n?n+"개월마다":"한 번만"}</option>)}</select></label>
+      <label>홈에 표시할 시점<select value={draft.lead} onChange={e=>setDraft({...draft,lead:Number(e.target.value)})}>{[0,1,3,7,14,30,60,90].map(n=><option key={n} value={n}>{n?n+"일 전부터":"당일부터"}</option>)}</select></label>
+      <label>메모<textarea placeholder="교체 장소, 비용, 필요한 준비물" value={draft.memo} onChange={e=>setDraft({...draft,memo:e.target.value})}/></label>
+      <small>완료하면 기존 예정일을 기준으로 한 주기씩 넘어갑니다. 해당 날짜가 없는 달은 말일에 맞춥니다.</small>
+      <div><button type="button" onClick={()=>setDraft(null)}>취소</button><button className="primary" disabled={!draft.title.trim()}>저장</button></div>
+    </form>:<>
+      <div className="visit-switch">{["진행 중","알림","완료"].map(v=><button key={v} aria-pressed={scope===v} onClick={()=>setScope(v)}>{v}</button>)}</div>
+      <div className="record-tools"><input type="search" value={term} onChange={e=>setTerm(e.target.value)} placeholder="항목·분류·메모 검색"/><button onClick={()=>edit()}>＋ 추가</button></div>
+      <p className="record-hint">예정일이 가까워지면 앱 홈에 표시됩니다. 휴대폰 푸시 알림은 발송하지 않습니다.</p>
+      {!shown.length&&<p className="record-hint">{rows.length?"해당 항목이 없어요.":"차량 점검, 보험 갱신, 계약 만료일을 등록해 보세요."}</p>}
+      {shown.map(row=><article key={row.id} className="record-card">
+        <header><small>{row.group} · {row.due} {row.months?"· "+row.months+"개월 주기":""}</small><b>{careTime(row,today)}</b></header>
+        <strong>{row.title}</strong>{row.memo&&<p>{row.memo}</p>}
+        {!!row.history.length&&<details><summary>완료 이력 {row.history.length}건</summary>{row.history.map((h,i)=><p key={i}>{h.date} 완료 · 예정 {h.due}</p>)}
+          <button onClick={()=>{if(window.confirm("최근 완료를 취소하고 당시 예정일로 되돌릴까요?"))update({...row,done:false,due:row.history[0].due,history:row.history.slice(1)});}}>최근 완료 취소</button></details>}
+        <footer><button className="danger" onClick={()=>{if(window.confirm(row.title+" 항목과 완료 이력을 영구 삭제할까요?"))change(all=>all.filter(r=>r.id!==row.id));}}>삭제</button>
+        <button onClick={()=>edit(row)}>수정</button>{!row.done&&<button className="primary" onClick={()=>finish(row)}>완료</button>}</footer>
+      </article>)}
+    </>}
+  </>;
+}
+
 function MoreView({
+  openCare,
   exportData,
   exportText,
   importData,
@@ -4630,6 +4778,7 @@ function MoreView({
   hasRestoreSafetyCopy,
   restoreSafetyCopy,
 }: {
+  openCare:()=>void;
   exportData: () => void;
   exportText: () => void;
   importData: (file: File, inspect?:boolean) => void;
@@ -4727,6 +4876,7 @@ function MoreView({
   return (
     <>
       <PageHeader title="더보기" />
+      <section className="feature-list compact"><button onClick={openCare}><span>◷</span><div><strong>생활 관리</strong><small>교체·점검·만료일과 완료 이력</small></div><b>›</b></button></section>
       <h2 className="settings-title">데이터 관리</h2>
       <section className="feature-list compact">
         <button onClick={exportData}>
@@ -4739,7 +4889,7 @@ function MoreView({
         </button>
         <button onClick={exportText}>
           <span>📄</span>
-          <div><strong>텍스트 파일로 내보내기</strong><small>암호화하지 않은 파일로 메모·업무·일정·맛집을 저장</small></div>
+          <div><strong>텍스트 파일로 내보내기</strong><small>암호화하지 않은 파일로 메모·업무·일정·내 장소를 저장</small></div>
           <b>↓</b>
         </button>
         <button onClick={()=>document.getElementById("inspect-backup")?.click()}>
@@ -5062,7 +5212,7 @@ function noteActions(text: string) {
 
 
 const storageFields = {
-  memos:"memos", workItems:"work", events:"events", weatherLocation:"weather-location",
+  care:"care", memos:"memos", workItems:"work", events:"events", weatherLocation:"weather-location",
   savedWeatherLocations:"saved-weather-locations", chargers:"chargers", restaurants:"restaurants", appSettings:"settings"
 } as const;
 type StoredField = keyof typeof storageFields;
@@ -5113,6 +5263,7 @@ function usageKiB() {
 function validateBackup(b: BackupPayload) {
   const fail = (section:string):never => {throw new Error("invalid:" + section)};
   if (!b || b.app !== "personal-assistant-app" || b.version !== 1) fail("앱 또는 버전");
+  if(b.care!==undefined && !validCare(b.care))fail("생활 관리");
   const text = (v:unknown) => typeof v === "string";
   const coords = (p:WeatherLocation | Restaurant) => p && text(p.name) && Number.isFinite(p.latitude) && Math.abs(p.latitude)<=90 && Number.isFinite(p.longitude) && Math.abs(p.longitude)<=180;
   for (const key of ["memos","workItems","events","restaurants","chargers"] as const) {
@@ -5146,7 +5297,7 @@ function comparison(before: BackupPayload, after: BackupPayload) {
     const changed = next.filter(x=>map.has(x.id) && map.get(x.id)!==JSON.stringify(x)).length;
     return label + " " + old.length + " → " + next.length + "  (+" + added + " / 수정 " + changed + " / 제외 " + (old.length-next.length+added) + ")";
   }
-  return [diff("일반",before.memos,after.memos),diff("업무·생활",before.workItems,after.workItems),diff("일정",before.events,after.events),diff("맛집",before.restaurants??[],after.restaurants??[]),diff("충전소",before.chargers??[],after.chargers??[]),
+  return [diff("생활 관리",before.care??[],after.care??before.care??[]),diff("일반",before.memos,after.memos),diff("업무·생활",before.workItems,after.workItems),diff("일정",before.events,after.events),diff("내 장소",before.restaurants??[],after.restaurants??[]),diff("충전소",before.chargers??[],after.chargers??[]),
     "날씨 위치 " + (before.savedWeatherLocations?.length??0) + " → " + (after.savedWeatherLocations?.length??0),
     ...(["weatherLocation","appSettings"] as const).flatMap(k=>JSON.stringify(before[k])!==JSON.stringify(after[k])?[k==="appSettings"?"설정 변경":"기본 위치 변경"]:[])].join("\n");
 }
@@ -5239,6 +5390,15 @@ export default function Home() {
   const [hasRestoreSafetyCopy, setHasRestoreSafetyCopy] = useState(false);
   const [sharedRestaurantFiles, setSharedRestaurantFiles] = useState<File[]>([]);
   const [sharedRestaurantPlace, setSharedRestaurantPlace] = useState<SharedRestaurantPlace | null>(null);
+  const [care,setCare]=useState<CareItem[]>([]);
+  const [careToday,setCareToday]=useState(()=>localDateKey());
+  useEffect(()=>{
+    const refresh=()=>setCareToday(localDateKey());
+    const timer=window.setInterval(refresh,60000);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+  },[]);
+  const alerts=care.filter(x=>!x.done && careDays(x.due,careToday)<=x.lead).sort((a,b)=>a.due.localeCompare(b.due));
   const [storageReady, setStorageReady] = useState(false);
   useEffect(() => {
     tabRef.current = tab;
@@ -5322,8 +5482,8 @@ export default function Home() {
   const [draftNotice,setDraftNotice]=useState("");
   const [dismissed,setDismissed] = useState(false);
   const snapshot = useMemo<BackupPayload>(() => ({
-    app:"personal-assistant-app",version:1,exportedAt:"",memos,workItems,events,weatherLocation,savedWeatherLocations,chargers,restaurants,appSettings
-  }),[memos,workItems,events,weatherLocation,savedWeatherLocations,chargers,restaurants,appSettings]);
+    app:"personal-assistant-app",version:1,exportedAt:"",care,memos,workItems,events,weatherLocation,savedWeatherLocations,chargers,restaurants,appSettings
+  }),[care,memos,workItems,events,weatherLocation,savedWeatherLocations,chargers,restaurants,appSettings]);
   const latest = useRef(snapshot);
   const reportFailure = useCallback((error:unknown) => {
     if (error instanceof Error && error.message === "conflict") {
@@ -5372,6 +5532,12 @@ export default function Home() {
         if(raw==null) continue;
         const value=JSON.parse(raw);
         if (!value || (field==="weatherLocation" || field==="appSettings" ? typeof value!=="object" || Array.isArray(value) : !Array.isArray(value) || value.some(row=>!row || typeof row!=="object"))) throw new Error("shape");
+      }
+      const careRaw=baseline.current.get(storageKey("care"));
+      if(careRaw){
+        const saved=JSON.parse(careRaw);
+        if(!validCare(saved))throw new Error("care");
+        setCare(saved);
       }
       const savedMemos = window.localStorage.getItem("my-assistant-memos");
       const savedWork = window.localStorage.getItem("my-assistant-work");
@@ -5555,7 +5721,7 @@ export default function Home() {
       savedWeatherLocations,
       chargers,
       restaurants,
-      appSettings,
+      appSettings,care,
   });
   const exportData = async () => {
     let backup;
@@ -5611,7 +5777,7 @@ export default function Home() {
     if (!window.confirm("텍스트 파일에는 암호가 적용되지 않아요. 그래도 내보낼까요?")) return;
     const activeWorkItems = workItems.filter(item => !item.archived && item.project !== "생활");
     const activeLifeItems = workItems.filter(item => !item.archived && item.project === "생활");
-    const text = ["나의 비서 기록", "", "[메모]", ...memos.filter(item => !item.deleted).map(item => `- ${item.title}${item.content ? `: ${item.content}` : ""}`), "", "[업무 메모]", ...activeWorkItems.map(item => `- ${item.completed ? "[완료] " : ""}${item.title}`), "", "[생활 메모]", ...activeLifeItems.map(item => `- ${item.completed ? "[완료] " : ""}${item.title}`), "", "[일정]", ...events.filter(item => !item.deleted).map(item => `- ${item.date} ${item.allDay ? "종일" : item.time} | ${item.title}${item.repeatYearly ? " (매년)" : ""}`), "", "[맛집]", ...restaurants.map(item => `- ${item.name} | ${item.category} | ${item.address}`)].join("\n");
+    const text = ["나의 비서 기록", "", "[메모]", ...memos.filter(item => !item.deleted).map(item => `- ${item.title}${item.content ? `: ${item.content}` : ""}`), "", "[업무 메모]", ...activeWorkItems.map(item => `- ${item.completed ? "[완료] " : ""}${item.title}`), "", "[생활 메모]", ...activeLifeItems.map(item => `- ${item.completed ? "[완료] " : ""}${item.title}`), "", "[일정]", ...events.filter(item => !item.deleted).map(item => `- ${item.date} ${item.allDay ? "종일" : item.time} | ${item.title}${item.repeatYearly ? " (매년)" : ""}`), "", "[내 장소]", ...restaurants.map(item => `- ${item.name} | ${item.category} | ${item.address}`)].join("\n");
     const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
     const link = document.createElement("a"); link.href = url; link.download = `나의비서-기록-${localDateKey()}.txt`; link.click(); URL.revokeObjectURL(url);
   };
@@ -5637,6 +5803,7 @@ export default function Home() {
     if(next.savedWeatherLocations) setSavedWeatherLocations(next.savedWeatherLocations);
     if(next.chargers) setChargers(next.chargers);
     if(next.restaurants) setRestaurants(next.restaurants);
+    if(next.care)setCare(next.care);
     if(next.appSettings) setAppSettings(next.appSettings);
     window.alert(mode + " 완료 · 기기 저장을 확인했어요.");
   };
@@ -5660,10 +5827,11 @@ export default function Home() {
       const backup = payload as BackupPayload;
       validateBackup(backup);
       const counts = [
+        backup.care?`생활 관리 ${backup.care.length}개`:"생활 관리 미포함 · 기존 유지",
         `일반 메모 ${backup.memos.length}개`,
         `업무·생활 메모 ${backup.workItems.length}개`,
         `일정·기념일 ${backup.events.length}개`,
-        `맛집 ${backup.restaurants?.length ?? 0}곳`,
+        `내 장소 ${backup.restaurants?.length ?? 0}곳`,
         `날씨 위치 ${backup.savedWeatherLocations?.length ?? (backup.weatherLocation ? 1 : 0)}곳`,
       ].join(" · ");
       if(inspect) {
@@ -5712,6 +5880,7 @@ export default function Home() {
         next.memos=restoredMemos;next.workItems=backup.workItems;next.events=restoredEvents;
         if(backup.weatherLocation) next.weatherLocation=backup.weatherLocation;
         if(backup.savedWeatherLocations) next.savedWeatherLocations=backup.savedWeatherLocations;
+        if(backup.care) next.care=backup.care;
         if(backup.chargers) next.chargers=backup.chargers;
         if(backup.restaurants) next.restaurants=restoredRestaurants;
         next.appSettings={...appSettings,...backup.appSettings};
@@ -5726,6 +5895,7 @@ export default function Home() {
           if(known.has(placeKey(x))) return false;
           known.add(placeKey(x));return true;
         })];
+        next.care=mergeRecords(care,backup.care??[],x=>JSON.stringify([x.title,x.group,x.due,x.months,x.lead,x.memo,x.done,x.history]));
         next.chargers=mergeRecords(chargers,backup.chargers??[],x=>JSON.stringify([x.name,x.address]));
       }
       await applyRestore(before,next,mode);
@@ -5858,6 +6028,7 @@ export default function Home() {
     }
   };
   const views = {
+    care:<CareView rows={care} change={setCare} today={careToday}/>,
     home: (
       <HomeView workItems={workItems} setMemos={setMemos} setWorkItems={setWorkItems}
         go={navigateTab}
@@ -5894,7 +6065,7 @@ export default function Home() {
       />
     ),
     more: (
-      <MoreView
+      <MoreView openCare={()=>navigateTab("care")}
         exportData={exportData}
         exportText={exportText}
         importData={importData}
@@ -6004,6 +6175,25 @@ export default function Home() {
           .app-shell .phone-screen { width: 100%; }
           .phone-screen .view-content { padding-inline: max(20px,env(safe-area-inset-left)) max(20px,env(safe-area-inset-right)); }
         }
+        .work-line-list {position:relative;overflow-anchor:none}
+        .work-line-list.sorting::before {content:"";position:absolute;inset:0 0 auto;height:var(--slot-height);transform:translateY(var(--slot-y));transition:transform 150ms ease-out;background:#c6dbcf;border:2px dashed #79a58b;border-radius:14px;pointer-events:none}
+        .work-line-list.sorting .work-line:not(.dragging){transition:transform 165ms cubic-bezier(.2,.7,.2,1)}
+        .work-line-list.sorting .work-line.dragging {z-index:32;box-shadow:0 9px 25px #163d2b40;background:#f8fff9;cursor:grabbing}
+        .work-line-list .drag-handle {display:grid;place-items:center;align-self:stretch;min-height:40px;margin:-4px -6px;color:#617c6e;font-size:21px;-webkit-touch-callout:none}
+        @media(prefers-reduced-motion:reduce){.work-line-list.sorting::before,.work-line-list.sorting .work-line:not(.dragging){transition:none}}
+        .record-card,.record-form,.care-alert {display:grid;gap:12px;padding:15px;background:#f7faf7;border:1px solid #c3d3ca;border-radius:16px;margin-bottom:12px;overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
+        .record-form label,.record-card details {display:grid;gap:6px;font-size:13px;color:#365745;font-weight:600;min-width:0}
+        .record-tools,.record-card footer,.record-card header,.record-form>div,.place-type {display:flex;align-items:center;gap:7px;justify-content:space-between}
+        .record-card header b {color:#226849;font-size:13px;white-space:nowrap}
+        .record-tools,.place-type {margin:12px 0}
+        .place-type span {font-size:12px;white-space:nowrap}
+        .record-card p,.record-hint,.record-form small {white-space:pre-wrap;font-size:13px;color:#53665a;line-height:1.5;margin:0 0 8px}
+        .record-tools input,.place-type select,.record-form :is(input,select,textarea){width:100%;min-width:0;max-width:100%;font-size:15px;padding:10px;border-radius:10px;background:white;border:1px solid #bdcec4;color:#183a2c}
+        .record-form textarea {min-height:78px}
+        :is(.record-tools,.record-card,.record-form,.place-type) button {background:#e3eee6;border-radius:10px;min-height:42px;padding:8px 13px;font-size:13px;font-weight:700;color:#234e38;white-space:nowrap}
+        .record-card button.danger {background:transparent;color:#924038;margin-right:auto}
+        :is(.record-form,.record-card) button.primary,.record-tools button,.place-type button {background:#22684b;color:white}
+        .care-alert {width:100%;background:#fff0d0;color:#734517;font-size:13px;text-align:left;gap:4px}
         .note-tools,.today-notes article,.note-phone{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}
         .note-tools button,.today-notes button,.note-links button,.note-links a{border:0;border-radius:10px;padding:9px;background:#edf5f0;color:#24533e;font-size:13px;overflow-wrap:anywhere}
         .today-notes article button:first-child{min-width:0;flex:1;display:grid;text-align:left;gap:4px}
@@ -6031,13 +6221,16 @@ export default function Home() {
             </aside>
           )}
           {tab==="more" && storageReady && <small>로컬 저장량 약 {used} KiB · 4 MiB부터 사전 알림</small>}
+          {storageReady && tab==="home" && alerts.length>0 && <button className="care-alert" onClick={()=>navigateTab("care")}>
+            <b>생활 관리 · {alerts.length}건 ›</b><span>{careTime(alerts[0],careToday)} · {alerts[0].title}</span>
+          </button>}
           {storageReady && views[tab]}
         </div>
         <nav className="bottom-nav" aria-label="주요 메뉴">
           {menuItems.map((item) => (
             <button
-              aria-current={tab === item.id ? "page" : undefined}
-              className={tab === item.id ? "active" : ""}
+              aria-current={(tab==="care"?"more":tab) === item.id ? "page" : undefined}
+              className={(tab==="care"?"more":tab) === item.id ? "active" : ""}
               onClick={() => navigateTab(item.id)}
               key={item.id}
             >
