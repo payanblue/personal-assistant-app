@@ -321,6 +321,7 @@ type Restaurant = {
   mapUrl?: string;
   rating?: number;
   visited: boolean;
+  revisit?: boolean;
   createdAt: string;
   sourceUrl?: string;
   sourceAttribution?: string;
@@ -335,6 +336,7 @@ type RestaurantImportRecord = {
   mapUrl?: string;
   rating?: number;
   visited?: boolean;
+  revisit?: boolean;
   latitude?: number;
   longitude?: number;
 };
@@ -1779,6 +1781,9 @@ function WorkView({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [search, setSearch] = useState("");
+  const [colorFilter,setColorFilter] = useState<NoteColor|"all"|"none">("all");
+  const [picked,setPicked] = useState<number[]|null>(null);
+  const [batchNotice,setBatchNotice] = useState("");
   const [menuLayout, setMenuLayout] = useState({above:false,height:260});
   const [menuId, setMenuId] = useState<number | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
@@ -1810,7 +1815,7 @@ function WorkView({
     if (item.archived) return false;
     return filter === "life" ? isLifeItem(item) : !isLifeItem(item);
   });
-  const searchedItems = categoryItems.filter((item) =>
+  const searchedItems = categoryItems.filter(item=>filter==="trash" || colorFilter==="all" || (colorFilter==="none" ? !item.color : item.color===colorFilter)).filter((item) =>
     [item.title,item.details].some(value=>value?.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())),
   );
   const orderedItems = filter === "trash"
@@ -1826,7 +1831,26 @@ function WorkView({
     ? orderedItems
     : orderedItems.filter((item) => !item.completed);
   const moved = undoMove && items.find((item) => item.id === undoMove.id && !item.archived);
-  const completedCount = categoryItems.filter((item) => item.completed).length;
+  const selectedIds = new Set(picked);
+  const chosen = visibleItems.filter(x=>selectedIds.has(x.id));
+  const batch = (kind:"move"|"complete"|"trash")=>{
+    if(!chosen.length || filter==="trash" || editingId!==null) return;
+    const destination = filter==="life" ? "업무" : "생활";
+    const affected = chosen.filter(x=>kind!=="complete" || !x.completed);
+    if(!affected.length) return;
+    const ids=new Set(affected.map(x=>x.id));
+    const action=kind==="move"?destination+" 메모로 이동":kind==="complete"?"완료 처리":"휴지통으로 이동";
+    const preview=affected.slice(0,3).map(x=>"• "+x.title.slice(0,42)).join("\n");
+    if(!window.confirm(activeLabel+" "+affected.length+"개를 "+action+"할까요?\n\n"+preview+
+      (affected.length>3?"\n외 "+(affected.length-3)+"개":"")+(kind==="trash"?"\n휴지통에서 복구할 수 있어요.":""))) return;
+    const now=new Date().toISOString();
+    setItems(rows=>rows.map(x=>!ids.has(x.id)||x.archived?x:{
+      ...x,updatedAt:now,...(kind==="move"?{project:destination}:kind==="trash"?{archived:true}:{completed:true,completedAt:now})
+    }));
+    setUndoMove(null);setPicked(null);
+    setBatchNotice(affected.length+"개 · "+action);
+  };
+  const completedCount = searchedItems.filter((item) => item.completed).length;
   const visibleItemsRef = useRef<WorkItem[]>(visibleItems);
   useEffect(() => { visibleItemsRef.current = visibleItems; }, [visibleItems]);
 
@@ -1914,6 +1938,7 @@ function WorkView({
       ...current,
     ]);
     setCurrentDraft("");
+    setColorFilter("all");setSearch("");setBatchNotice("");
   };
   const openEditItem = (item: WorkItem) => {
     if (editingId !== null && !window.confirm("편집 중인 메모의 변경 내용을 버리고 다른 메모를 열까요?")) return;
@@ -2090,7 +2115,7 @@ function WorkView({
     <>
       <PageHeader
         title={filter === "trash" ? "메모 휴지통" : activeLabel}
-        action={filter !== "trash" ? "＋" : undefined}
+        action={filter !== "trash" && !picked ? "＋" : undefined}
         onAction={() => quickInputRef.current?.focus()}
       />
       <div className="filter-row work-filters">
@@ -2098,6 +2123,7 @@ function WorkView({
           className={filter === "work" ? "selected" : ""}
           onClick={() => {
             setFilter("work");
+            setColorFilter("all");setPicked(null);setBatchNotice("");
             setMenuId(null);
           }}
         >
@@ -2107,6 +2133,7 @@ function WorkView({
           className={filter === "life" ? "selected" : ""}
           onClick={() => {
             setFilter("life");
+            setColorFilter("all");setPicked(null);setBatchNotice("");
             setMenuId(null);
           }}
         >
@@ -2116,13 +2143,14 @@ function WorkView({
           className={filter === "trash" ? "selected" : ""}
           onClick={() => {
             setFilter("trash");
+            setColorFilter("all");setPicked(null);setBatchNotice("");
             setMenuId(null);
           }}
         >
           휴지통
         </button>
       </div>
-      {filter !== "trash" && (
+      {filter !== "trash" && !picked && (
         <section className="work-quick-entry">
           <input
             ref={quickInputRef}
@@ -2143,20 +2171,40 @@ function WorkView({
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
+          disabled={picked!==null}
           placeholder={`${activeLabel} 검색`}
           aria-label={`${activeLabel} 검색`}
         />
         {!searching && filter !== "trash" && completedCount > 0 && (
-          <button type="button" onClick={() => setShowCompleted((value) => !value)}>
+          <button type="button" disabled={picked!==null} onClick={() => setShowCompleted((value) => !value)}>
             완료 {completedCount}개 {showCompleted ? "접기" : "보기"}
           </button>
         )}
       </div>
-      {searching && <div className="undo-toast" role="status">
+      {filter!=="trash" && !picked && <div className="tool-strip">
+        <select aria-label="메모 색상 필터" value={colorFilter} style={noteStripe(colorFilter==="all"||colorFilter==="none"?undefined:colorFilter)}
+          onChange={e=>{setColorFilter(e.target.value as typeof colorFilter);setBatchNotice("");}}>
+          <option value="all">모든 색상</option>
+          {Object.entries(noteColors).map(([id,[name,ink]])=><option key={id} value={id} style={{color:ink}}>● {name}</option>)}
+          <option value="none">색상 없음</option>
+        </select>
+        <span>{visibleItems.length}개</span>
+        <button disabled={!visibleItems.length || editingId!==null} onClick={()=>{setPicked([]);setMenuId(null);setBatchNotice("");}}>다중 선택</button>
+      </div>}
+      {batchNotice && <div role="status" className="undo-toast">{batchNotice}<button onClick={()=>setBatchNotice("")}>닫기</button></div>}
+      {picked && <section className="batch-bar">
+        <div><strong>{chosen.length}개 선택</strong>
+          <button onClick={()=>setPicked(chosen.length===visibleItems.length?[]:visibleItems.map(x=>x.id))}>{chosen.length===visibleItems.length?"선택 해제":"결과 전체 선택"}</button>
+          <button onClick={()=>setPicked(null)}>취소</button></div>
+        <div><button disabled={!chosen.length} onClick={()=>batch("move")}>{filter==="life"?"업무":"생활"}로 이동</button>
+          <button disabled={!chosen.some(x=>!x.completed)} onClick={()=>batch("complete")}>완료 처리</button>
+          <button disabled={!chosen.length} className="to-bin" onClick={()=>batch("trash")}>휴지통으로</button></div>
+      </section>}
+      {searching && !picked && <div className="undo-toast" role="status">
         {visibleItems.length}개 일치{filter !== "trash" && " · 완료 포함"}
         <button type="button" onClick={() => setSearch("")}>검색 지우기</button>
       </div>}
-      {undoMove && moved && (
+      {!picked && undoMove && moved && (
         <div className="undo-toast">
           <span role="status" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
             {undoMove.from === "work" ? "생활" : "업무"} 메모로 이동 · {Array.from(moved.title).slice(0, 24).join("")}{Array.from(moved.title).length > 24 && "…"}
@@ -2168,7 +2216,12 @@ function WorkView({
       )}
       <section className="work-line-list">
         {visibleItems.map((item) =>
-          editingId === item.id ? (
+          picked ? (
+            <label key={item.id} className="batch-item" style={noteStripe(item.color)}>
+              <input type="checkbox" checked={selectedIds.has(item.id)} onChange={()=>setPicked(current=>current?.includes(item.id)?current.filter(id=>id!==item.id):[...(current??[]),item.id])}/>
+              <span>{item.pinned?"📌 ":""}{item.title}{item.completed?" · 완료":""}</span>
+            </label>
+          ) : editingId === item.id ? (
             <article className="work-line editing" key={item.id}>
               <span className="drag-handle">⠿</span>
               <input
@@ -2311,12 +2364,12 @@ function WorkView({
         {visibleItems.length === 0 && (
           <div className="empty-memos">
             <strong>
-              {searching ? "검색 결과가 없어요" : filter === "trash"
+              {searching || colorFilter!=="all" ? "검색 결과가 없어요" : filter === "trash"
                 ? "휴지통이 비어 있어요"
                 : `${activeLabel}가 없어요`}
             </strong>
             <p>
-              {searching ? "검색어를 바꾸거나 다른 탭을 확인해 보세요." : filter === "trash"
+              {searching || colorFilter!=="all" ? "검색어나 색상 필터를 바꿔 보세요." : filter === "trash"
                 ? "삭제한 업무·생활 메모가 여기 표시됩니다."
                 : "위 입력칸에 한 줄씩 바로 추가해 보세요."}
             </p>
@@ -3815,10 +3868,46 @@ function RestaurantMapView({
   const [mapUrl, setMapUrl] = useState("");
   const [rating, setRating] = useState(0);
   const [visited, setVisited] = useState(false);
+  const [revisit,setRevisit]=useState(false);
+  const [visitFilter,setVisitFilter]=useState("전체");
+  const [fullMap,setFullMap]=useState(false);
+  const [showPanel,setShowPanel]=useState(false);
+  const openPanel=()=>{
+    if(!showPanel) window.history.pushState(assistantHistoryState({personalAssistantOverlay:"map-list"}),"");
+    setShowPanel(true);
+    requestAnimationFrame(()=>document.querySelector(".places-panel")?.scrollTo(0,0));
+  };
+  const hidePanel=()=>{
+    if(window.history.state?.personalAssistantOverlay==="map-list") window.history.back();
+    setShowPanel(false);
+  };
+  const switchFullMap=()=>{
+    if(showPanel){hidePanel();return;}
+    if(fullMap){
+      if(window.history.state?.personalAssistantOverlay==="full-map") window.history.back();
+      else {setFullMap(false);setShowPanel(false);}
+      return;
+    }
+    window.history.pushState(assistantHistoryState({personalAssistantOverlay:"full-map"}),"");
+    setShowPanel(false);setFullMap(true);
+  };
+  useEffect(()=>{
+    const frame=requestAnimationFrame(()=>mapRef.current?.invalidateSize());
+    const key=(event:KeyboardEvent)=>{
+      if(event.key==="Escape" && fullMap && ["full-map","map-list"].includes(window.history.state?.personalAssistantOverlay)){
+        window.history.back();
+      }
+    };
+    window.addEventListener("keydown",key);
+    return ()=>{cancelAnimationFrame(frame);window.removeEventListener("keydown",key);};
+  },[fullMap,showPanel]);
+  const visitControls=<div className="visit-switch" aria-label="방문 상태">
+    {["전체","가볼 곳","가본 곳","재방문 희망"].map(v=><button key={v} aria-pressed={visitFilter===v} onClick={()=>{setVisitFilter(v);setSelected(null);}}>{v}</button>)}
+  </div>;
   const filteredRestaurants = useMemo(() => (filter === "전체"
     ? restaurants
     : restaurants.filter((restaurant) => restaurant.category === filter || restaurant.tags.includes(filter)))
-    .filter(validMapPoint), [restaurants, filter]);
+    .filter(validMapPoint).filter(r=>visitFilter==="전체" || (visitFilter==="재방문 희망"?r.revisit:visitFilter==="가본 곳"?r.visited:!r.visited)), [restaurants, filter,visitFilter]);
   const visibleRestaurants = filteredRestaurants
     .filter(item => !searchWords.length || searchWords.every(word =>
       [item.name,item.address,item.category,item.memo,...item.tags].join(" ").toLocaleLowerCase().includes(word)))
@@ -3866,7 +3955,7 @@ function RestaurantMapView({
   }, [locateMe]);
   const selectMapRestaurant = (id: number) => {
     const item = restaurants.find((restaurant) => restaurant.id === id);
-    if (item) setSelected(item);
+    if (item) {setSelected(item);if(showPanel) hidePanel();}
   };
   const searchPlace = async (value = query, fallbackAddress = "") => {
     if (!value.trim()) return;
@@ -3964,6 +4053,9 @@ function RestaurantMapView({
         setEditorOpen(true);
         return;
       }
+      const panel=event.state?.personalAssistantOverlay==="map-list";
+      setFullMap(panel || event.state?.personalAssistantOverlay==="full-map");
+      setShowPanel(panel);
       if (!restaurantOverlayHistoryRef.current) return;
       restaurantOverlayHistoryRef.current = false;
       detachMapPickHandler();
@@ -4038,7 +4130,7 @@ function RestaurantMapView({
   };
   const resetFields = () => {
     setEditingId(null); setQuery(""); setResults([]); setSearchMessage(""); setName(""); setAddress("");
-    setLatitude(null); setLongitude(null); setCategory("한식"); setTags(""); setMemo(""); setMapUrl(""); setRating(0); setVisited(false); setOcrStatus("");
+    setLatitude(null); setLongitude(null); setCategory("한식"); setTags(""); setMemo(""); setMapUrl(""); setRating(0); setVisited(false); setRevisit(false); setOcrStatus("");
   };
   const openNew = () => { resetFields(); setActiveBulkId(null); openRestaurantOverlay(); };
   const openEdit = (restaurant: Restaurant) => {
@@ -4047,7 +4139,7 @@ function RestaurantMapView({
     setAddress(restaurant.address); setLatitude(restaurant.latitude); setLongitude(restaurant.longitude);
     setCategory(restaurant.category); setTags(restaurant.tags.join(", "));
     setMemo(oldLinkMemo ? "" : restaurant.memo); setMapUrl(restaurant.mapUrl || oldLinkMemo?.[1] || "");
-    setRating(Math.min(5, Math.max(0, Math.round((restaurant.rating ?? 0) * 2) / 2))); setVisited(restaurant.visited); setResults([]); setOcrStatus(""); openRestaurantOverlay();
+    setRating(Math.min(5, Math.max(0, Math.round((restaurant.rating ?? 0) * 2) / 2))); setVisited(restaurant.visited);setRevisit(!!restaurant.revisit); setResults([]); setOcrStatus(""); openRestaurantOverlay();
   };
   const saveRestaurant = () => {
     if (!name.trim() || !address.trim() || latitude === null || longitude === null || !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
@@ -4059,7 +4151,7 @@ function RestaurantMapView({
       tags: tags.split(/[,#]/).map((tag) => tag.trim()).filter(Boolean),
       sourceUrl: editingId !== null ? restaurants.find((item) => item.id === editingId)?.sourceUrl : activeBulkId !== null ? bulkItems.find((item) => item.id === activeBulkId)?.confirmed?.sourceUrl : undefined,
       sourceAttribution: editingId !== null ? restaurants.find((item) => item.id === editingId)?.sourceAttribution : activeBulkId !== null ? bulkItems.find((item) => item.id === activeBulkId)?.confirmed?.sourceAttribution : undefined,
-      memo: memo.trim(), mapUrl: mapUrl || undefined, rating: rating || undefined, visited,
+      memo: memo.trim(), mapUrl: mapUrl || undefined, rating: rating || undefined, visited:visited||revisit, revisit,
     };
     if (activeBulkId !== null) {
       setBulkItems((current) => current.map((item) => item.id === activeBulkId
@@ -4075,6 +4167,10 @@ function RestaurantMapView({
       : current.map((item) => item.id === editingId ? { ...item, ...value } : item));
     if (editingId !== null)
       setSelected((current) => current?.id === editingId ? { ...current, ...value } : current);
+    if (visitFilter!=="전체" || filter!=="전체") {
+      if ((visitFilter==="가볼 곳" && value.visited) || (visitFilter==="가본 곳" && !value.visited) || (visitFilter==="재방문 희망" && !value.revisit)) setVisitFilter("전체");
+      if(filter!=="전체" && value.category!==filter && !value.tags.includes(filter)) setFilter("전체");
+    }
     closeRestaurantOverlay();
   };
   const registerConfirmedBatch = () => {
@@ -4269,7 +4365,7 @@ function RestaurantMapView({
       const value = item.confirmed;
       setLatitude(value.latitude); setLongitude(value.longitude); setCategory(value.category);
       setTags(value.tags.join(", ")); setMemo(value.memo); setMapUrl(value.mapUrl ?? "");
-      setRating(value.rating ?? 0); setVisited(value.visited);
+      setRating(value.rating ?? 0); setVisited(value.visited);setRevisit(!!value.revisit);
       return;
     }
     setCategory("기타");
@@ -4340,7 +4436,11 @@ function RestaurantMapView({
           ))}
         </div>
       </section>
-      <section className={`restaurant-map-card ${mapPicking ? "map-picking" : ""}`}>
+      {!fullMap && <div className="map-mode">{visitControls}<button onClick={switchFullMap} aria-label="지도 전체화면">⛶ 확대</button></div>}
+      <section className={`restaurant-map-card ${mapPicking ? "map-picking" : fullMap?"expanded-map":""}`}>
+        {fullMap && !mapPicking && <div className="map-mode">
+          {visitControls}<button aria-label="전체화면 닫기" onClick={switchFullMap}>× 닫기</button>
+        </div>}
         <div ref={mapElement}><RestaurantVectorMap restaurants={filteredRestaurants} position={currentPosition}
           selectedId={selected?.id} picking={mapPicking} onSelect={selectMapRestaurant}
           onBounds={setMapBounds} onReady={handleMapReady} /></div>
@@ -4352,15 +4452,18 @@ function RestaurantMapView({
             {mapSearchResults.length > 0 && <div className="map-pick-results">{mapSearchResults.map((result) => <button key={`${result.lat}-${result.lon}`} onClick={() => finishMapPick(Number(result.lat), Number(result.lon), result.display_name)}><strong>{result.display_name.split(",")[0]}</strong><small>{result.display_name}</small></button>)}</div>}
           </section>
         ) : (
-          <><button className="locate-me" onClick={locateMe}>◎ 내 위치</button><button className="restaurant-add-map" onClick={openNew}>＋ 맛집 등록</button></>
+          <><button className="locate-me" onClick={locateMe}>◎ 내 위치</button>
+            {fullMap?<button className="restaurant-add-map" onClick={openPanel}>목록 {visibleRestaurants.length}곳</button>:<button className="restaurant-add-map" onClick={openNew}>＋ 맛집 등록</button>}</>
         )}
         {selected && !mapPicking && <div className="restaurant-map-preview">
-          <button onClick={() => selectedCard.current?.scrollIntoView({ behavior: "smooth", block: "center" })}>
+          <button onClick={() => {if(fullMap) openPanel();else selectedCard.current?.scrollIntoView({ behavior: "smooth", block: "center" });}}>
             <strong>{selected.name}</strong><small>{currentPosition ? `${formatDistance(selected)} · ` : ""}상세 정보 보기 ›</small>
           </button>
           <button aria-label="선택 해제" onClick={() => setSelected(null)}>×</button>
         </div>}
       </section>
+      <div className={fullMap?"places-panel":"places-inline"} hidden={fullMap && !showPanel}>
+      {fullMap && <div className="panel-top"><strong>{filter} · {visitFilter} · {visibleRestaurants.length}곳</strong><button onClick={hidePanel}>지도로 돌아가기</button></div>}
       <p className="restaurant-location-status" role="status">{locationMessage}</p>
       {selected && (
         <section className="restaurant-selected-card" ref={selectedCard} aria-label="선택한 맛집 정보">
@@ -4374,7 +4477,7 @@ function RestaurantMapView({
             {currentPosition && <p className="restaurant-distance">내 위치에서 {formatDistance(selected)}</p>}
             {selected.sourceUrl && <a className="restaurant-source" href={selected.sourceUrl} target="_blank" rel="noopener noreferrer">{selected.sourceAttribution || "장소 정보 출처"}</a>}
             {selected.memo && <p className="restaurant-selected-memo">📝 {selected.memo}</p>}
-            <span className="restaurant-selected-visit">{selected.visited ? "✓ 이미 가본 곳" : "○ 가볼 곳"}</span>
+            <span className="restaurant-selected-visit">{selected.revisit?"★ 재방문 희망":selected.visited ? "✓ 이미 가본 곳" : "○ 가볼 곳"}</span>
           </div>
           <div className="restaurant-selected-actions">
             <button onClick={() => openRestaurantMap(selected)}>지도 열기</button>
@@ -4392,14 +4495,15 @@ function RestaurantMapView({
         </div>
         {visibleRestaurants.length ? visibleRestaurants.map((restaurant) => (
           <article key={restaurant.id}>
-            <button className="restaurant-list-main" onClick={() => { setSelected(restaurant); mapRef.current?.setView([restaurant.latitude, restaurant.longitude], 16); mapElement.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>
+            <button className="restaurant-list-main" onClick={() => { setSelected(restaurant); if(showPanel) hidePanel(); mapRef.current?.setView([restaurant.latitude, restaurant.longitude], 16); if(!fullMap) mapElement.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>
               <span>{categoryIcon(restaurant.category)}</span>
-              <div><strong>{restaurant.name}</strong><small>{currentPosition ? `${formatDistance(restaurant)} · ` : ""}{restaurant.rating ? `★ ${restaurant.rating} · ` : ""}{restaurant.visited ? "가본 곳" : "가볼 곳"} · {restaurant.category}</small></div><b>›</b>
+              <div><strong>{restaurant.name}</strong><small>{currentPosition ? `${formatDistance(restaurant)} · ` : ""}{restaurant.rating ? `★ ${restaurant.rating} · ` : ""}{restaurant.revisit?"재방문 희망":restaurant.visited ? "가본 곳" : "가볼 곳"} · {restaurant.category}</small></div><b>›</b>
             </button>
             <button className="restaurant-naver" onClick={() => openRestaurantMap(restaurant)}>네이버지도</button>
           </article>
         )) : searchWords.length ? <div className="empty-memos"><strong>일치하는 맛집이 없어요</strong><p>{listScope==="area"?"전체로 바꿔 다른 지역도 찾아보세요.":"음식 종류나 검색어를 바꿔보세요."}</p></div> : <div className="empty-memos"><strong>{listScope === "area" ? "이 지도 범위에 저장한 맛집이 없어요" : "저장한 맛집이 없어요"}</strong><p>{listScope === "area" ? "지도를 축소하거나 이동해 보세요. 전체 목록에서도 찾을 수 있어요." : "맛집을 등록하면 지도와 목록에 표시돼요."}</p></div>}
       </section>
+      </div>
       {editorOpen && (
         <div className="restaurant-editor-overlay" role="dialog" aria-modal="true" aria-label="맛집 등록" inert={screenshotPreview ? true : undefined}>
           <section className="restaurant-editor">
@@ -4486,7 +4590,9 @@ function RestaurantMapView({
               {rating > 0 && <button type="button" className="rating-clear" onClick={() => setRating(0)}>지우기</button>}
             </div></label>
             <label>내 메모<textarea value={memo} onChange={(event) => setMemo(event.target.value)} rows={3} placeholder="먹고 싶은 메뉴, 주차 등" /></label>
-            <label className="restaurant-visited"><input type="checkbox" checked={visited} onChange={(event) => setVisited(event.target.checked)} /><span>이미 가본 곳</span></label>
+            <label>방문 상태<select value={revisit?"재방문 희망":visited?"가본 곳":"가볼 곳"} onChange={e=>{setVisited(e.target.value!=="가볼 곳");setRevisit(e.target.value==="재방문 희망");}}>
+              <option>가볼 곳</option><option>가본 곳</option><option>재방문 희망</option>
+            </select></label>
             <footer>
               {editingId !== null && <button className="danger" onClick={() => { if (window.confirm("이 맛집을 삭제할까요?")) { setRestaurants((current) => current.filter((item) => item.id !== editingId)); setSelected(null); closeRestaurantOverlay(); } }}>삭제</button>}
               <button className="cancel" onClick={() => { if (activeBulkId !== null) { setActiveBulkId(null); resetFields(); } else closeRestaurantOverlay(); }}>취소</button><button onClick={saveRestaurant}>{activeBulkId !== null ? "이 장소 확인 완료" : "저장"}</button>
@@ -5028,7 +5134,7 @@ function validateBackup(b: BackupPayload) {
   if (b.memos.some(m=>!text(m.content) || !text(m.category) || typeof m.deleted !== "boolean")) fail("일반 메모");
   if (b.workItems.some(m=>!text(m.project) || !text(m.details) || typeof m.completed !== "boolean" || (m.archived !== undefined && typeof m.archived !== "boolean"))) fail("업무·생활 메모");
   if (b.events.some(e=>!text(e.title) || !text(e.date) || !/^\d{4}-(0[1-9]|1[012])-(0[1-9]|[12]\d|3[01])$/.test(e.date) || !text(e.time) || (e.content !== undefined && !text(e.content)))) fail("일정");
-  if (b.restaurants !== undefined && b.restaurants.some(r=>!coords(r) || !text(r.address) || !text(r.memo) || !text(r.category) || !Array.isArray(r.tags) || !r.tags.every(text) || (r.rating !== undefined && !Number.isFinite(r.rating)))) fail("맛집");
+  if (b.restaurants !== undefined && b.restaurants.some(r=>!coords(r) || (r.revisit!==undefined && typeof r.revisit!=="boolean") || !text(r.address) || !text(r.memo) || !text(r.category) || !Array.isArray(r.tags) || !r.tags.every(text) || (r.rating !== undefined && !Number.isFinite(r.rating)))) fail("맛집");
   if (b.chargers !== undefined && b.chargers.some(c=>!text(c.name) || !text(c.address))) fail("충전소");
   if ((b.weatherLocation !== undefined && !coords(b.weatherLocation)) || (b.savedWeatherLocations !== undefined && (!Array.isArray(b.savedWeatherLocations) || !b.savedWeatherLocations.every(coords)))) fail("날씨 위치");
   if (b.appSettings !== undefined && (!b.appSettings || typeof b.appSettings.autoDeleteCompletedMemos !== "boolean" || (b.appSettings.restaurantSearchRegion !== undefined && !text(b.appSettings.restaurantSearchRegion)) || (b.appSettings.lastBackupFileName !== undefined && !text(b.appSettings.lastBackupFileName)))) fail("설정");
@@ -5719,7 +5825,7 @@ export default function Home() {
             memo: typeof record.memo === "string" ? record.memo : "",
             mapUrl: typeof record.mapUrl === "string" ? record.mapUrl : undefined,
             rating: typeof record.rating === "number" && record.rating > 0 ? Math.min(5, Math.round(record.rating * 2) / 2) : undefined,
-            visited: record.visited === true,
+            visited: record.visited === true || record.revisit===true, revisit:record.revisit===true,
             createdAt: new Date().toISOString(),
           });
         }
@@ -5856,6 +5962,39 @@ export default function Home() {
         .work-line .work-line-title { font-size: 14px !important; }
         .work-line-title small { font-size: 11px; }
         .work-menu-popover { overscroll-behavior:contain; }
+        .tool-strip,.batch-bar>div,.map-mode,.visit-switch,.panel-top {display:flex;align-items:center;gap:6px}
+        .tool-strip,.map-mode {margin-bottom:10px}
+        .tool-strip span {flex:1;font-size:12px;color:#44594e}
+        .tool-strip button,.tool-strip select,.batch-bar button,.map-mode button,.panel-top button {
+          background:#f7fbf8;color:#254f3d;border:1px solid #c4d6ca;border-radius:11px;
+          padding:8px 10px;min-height:39px;font-size:12px;font-weight:700;white-space:nowrap
+        }
+        .tool-strip button:disabled,.batch-bar button:disabled {opacity:.5}
+        .batch-bar {position:sticky;top:0;z-index:40;display:grid;gap:6px;padding:8px;background:#dce7e0;border:1px solid #b1c7b9;border-radius:14px;margin-bottom:10px;box-shadow:0 4px 10px #14382915}
+        .batch-bar strong {font-size:12px;flex:1}
+        .batch-bar div:last-child button {flex:1;background:#22684b;color:white;padding-inline:5px}
+        .batch-bar div:last-child .to-bin {color:#903c32;background:#fff6f1}
+        .batch-item {display:flex;gap:12px;align-items:center;min-height:55px;background:#f6faf7;border:1px solid #cedbd1;border-radius:12px;padding:12px;font-size:14px;overflow-wrap:anywhere}
+        .batch-item:has(:checked) {border-color:#257958;background:#dcf7e6}
+        .batch-item input {width:21px;height:21px;flex:none;accent-color:#216b4a}
+        .visit-switch {flex:1;gap:2px;background:#cddbd2;padding:3px;border-radius:12px}
+        .visit-switch button {flex:1;padding:6px 3px;background:transparent;border:0;min-height:34px;color:#485e52}
+        .visit-switch button[aria-pressed=true] {background:#216b4a;color:white}
+        .map-mode>button {padding-inline:8px}
+        @media(max-width:359px){.map-mode button,.batch-bar button {font-size:11px;padding-inline:3px}}
+        .view-content:has(.expanded-map) {overflow:hidden}
+        .view-content:has(.expanded-map)+nav {visibility:hidden}
+        .view-content .restaurant-map-card.expanded-map {position:fixed;inset:0;z-index:1200;height:var(--visible-height,100dvh);border:0;border-radius:0;margin:0;display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
+        .expanded-map .map-mode {margin:0;padding:max(7px,env(safe-area-inset-top)) 10px 7px}
+        .view-content .restaurant-map-card.expanded-map .restaurant-map {height:100%}
+        .expanded-map .locate-me,.expanded-map .restaurant-add-map {bottom:max(15px,env(safe-area-inset-bottom));font-size:13px}
+        .restaurant-map-card .restaurant-map-preview {bottom:calc(62px + env(safe-area-inset-bottom));z-index:510}
+        .places-panel {position:fixed;inset:auto 0 0;z-index:1300;background:#eaf0eb;border-radius:20px 20px 0 0;max-height:65dvh;max-height:calc(var(--visible-height,100dvh) * .65);padding:0 12px max(16px,env(safe-area-inset-bottom));overflow:auto;overscroll-behavior:contain;box-shadow:0 -6px 25px #142c2230}
+        .places-panel[hidden]{display:none}
+        .panel-top {position:sticky;top:0;z-index:2;padding:10px 0;background:#eaf0eb;justify-content:space-between;font-size:13px;margin-bottom:9px}
+        .places-panel .restaurant-selected-card {margin-inline:0}
+        .places-panel .restaurant-list {margin:0}
+        .places-panel .restaurant-location-status {display:none}
         @media (max-height: 500px) {
           .phone-screen .bottom-nav { min-height: 44px; padding-top: 0; }
           .phone-screen .bottom-nav button { min-height: 42px; }
