@@ -1779,7 +1779,7 @@ function WorkView({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [search, setSearch] = useState("");
-  const [menuAbove, setMenuAbove] = useState(false);
+  const [menuLayout, setMenuLayout] = useState({above:false,height:260});
   const [menuId, setMenuId] = useState<number | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
@@ -1796,6 +1796,13 @@ function WorkView({
   const skipInitialTabSave = useRef(true);
   const workPreferencesLoaded = useRef(false);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
+  const editInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (editingId === null) return;
+    const input = editInputRef.current;
+    input?.focus({preventScroll:true});
+    input?.scrollIntoView({block:"nearest"});
+  }, [editingId]);
   const isLifeItem = (item: WorkItem) => item.project === "생활";
   const activeLabel = filter === "trash" ? "휴지통" : filter === "life" ? "생활 메모" : "업무 메모";
   const categoryItems = items.filter((item) => {
@@ -1804,7 +1811,7 @@ function WorkView({
     return filter === "life" ? isLifeItem(item) : !isLifeItem(item);
   });
   const searchedItems = categoryItems.filter((item) =>
-    item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
+    [item.title,item.details].some(value=>value?.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())),
   );
   const orderedItems = filter === "trash"
     ? searchedItems
@@ -2165,6 +2172,7 @@ function WorkView({
             <article className="work-line editing" key={item.id}>
               <span className="drag-handle">⠿</span>
               <input
+                ref={editInputRef}
                 value={editTitle}
                 onChange={(event) => setEditTitle(event.target.value)}
                 onKeyDown={(event) => {
@@ -2243,14 +2251,18 @@ function WorkView({
                     aria-expanded={menuId === item.id}
                     onClick={(event) => {
                       const rect = event.currentTarget.getBoundingClientRect();
-                      setMenuAbove(window.innerHeight - rect.bottom < 245 && rect.top > 210);
+                      const pane = event.currentTarget.closest(".view-content")?.getBoundingClientRect();
+                      const below = (pane?.bottom ?? window.innerHeight) - rect.bottom - 8;
+                      const above = rect.top - (pane?.top ?? 0) - 8;
+                      const openAbove = below < 260 && above > below;
+                      setMenuLayout({above:openAbove,height:Math.max(48, Math.min(265,openAbove ? above : below))});
                       setMenuId((current) => current === item.id ? null : item.id);
                     }}
                   >
                     ⋮
                   </button>
                   {menuId === item.id && (
-                    <div className="work-menu-popover" style={{maxHeight:"min(45dvh, 265px)",overflowY:"auto",...(menuAbove ? { top: "auto", bottom: 38 } : {})}}>
+                    <div className="work-menu-popover" style={{maxHeight:menuLayout.height,overflowY:"auto",...(menuLayout.above ? { top: "auto", bottom: "100%" } : {top:"100%"})}}>
                       <ColorPicker title={item.title} color={item.color} change={color=>{setItems(rows=>rows.map(x=>x.id===item.id?{...x,color}:x));setMenuId(null);}}/>
                       {!item.completed && <button onClick={()=>{setItems(rows=>rows.map(x=>x.id===item.id?{...x,todayDate:x.todayDate===localDateKey()?undefined:localDateKey()}:x));setMenuId(null);}}>{item.todayDate===localDateKey()?"오늘 해제":"오늘 보기"}</button>}
                       <button onClick={() => copyItem(item)}>복사</button>
@@ -3729,6 +3741,8 @@ function RestaurantMapView({
   const restaurantOverlayHistoryRef = useRef(false);
   const [filter, setFilter] = useState<RestaurantCategory>("전체");
   const [mapBounds, setMapBounds] = useState<MapBounds | null>(null);
+  const [savedSearch, setSavedSearch] = useState("");
+  const searchWords = savedSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const [listScope, setListScope] = useState<"area" | "all">("area");
   const [locationMessage, setLocationMessage] = useState("위치 권한을 허용하면 내 주변으로 이동해요.");
   const locating = useRef(false);
@@ -3806,6 +3820,8 @@ function RestaurantMapView({
     : restaurants.filter((restaurant) => restaurant.category === filter || restaurant.tags.includes(filter)))
     .filter(validMapPoint), [restaurants, filter]);
   const visibleRestaurants = filteredRestaurants
+    .filter(item => !searchWords.length || searchWords.every(word =>
+      [item.name,item.address,item.category,item.memo,...item.tags].join(" ").toLocaleLowerCase().includes(word)))
     .filter((item) => listScope === "all" || !mapBounds || (
       item.latitude >= mapBounds.getSouth() && item.latitude <= mapBounds.getNorth() &&
       item.longitude >= mapBounds.getWest() && item.longitude <= mapBounds.getEast()
@@ -4318,7 +4334,7 @@ function RestaurantMapView({
       <section className="restaurant-toolbar">
         <div className="restaurant-filter" aria-label="음식 종류 필터">
           {restaurantCategories.map((item) => (
-            <button className={filter === item.id ? "selected" : ""} onClick={() => setFilter(item.id)} key={item.id}>
+            <button className={filter === item.id ? "selected" : ""} onClick={() => {setFilter(item.id);setSelected(null);}} key={item.id}>
               <span>{item.icon}</span><small>{item.id}</small>
             </button>
           ))}
@@ -4371,7 +4387,8 @@ function RestaurantMapView({
         <div className="restaurant-list-scope" aria-label="맛집 목록 범위">
           <button className={listScope === "area" ? "active" : ""} onClick={() => setListScope("area")}>지도 주변</button>
           <button className={listScope === "all" ? "active" : ""} onClick={() => setListScope("all")}>전체 {filteredRestaurants.length}곳</button>
-          <small>{currentPosition ? "내 위치에서 가까운 순 · 직선거리" : "지도를 움직이면 목록도 바뀌어요"}</small>
+          <input type="search" aria-label="저장한 맛집 검색" placeholder="저장한 맛집 · 상호, 주소, 태그, 메모" value={savedSearch} onChange={e=>setSavedSearch(e.target.value)} />
+          <small>{listScope==="area" ? "현재 지도 범위" : "전체 지역"} · {filter}{currentPosition ? " · 가까운 순" : ""} · {visibleRestaurants.length}곳</small>
         </div>
         {visibleRestaurants.length ? visibleRestaurants.map((restaurant) => (
           <article key={restaurant.id}>
@@ -4381,7 +4398,7 @@ function RestaurantMapView({
             </button>
             <button className="restaurant-naver" onClick={() => openRestaurantMap(restaurant)}>네이버지도</button>
           </article>
-        )) : <div className="empty-memos"><strong>{listScope === "area" ? "이 지도 범위에 저장한 맛집이 없어요" : "저장한 맛집이 없어요"}</strong><p>{listScope === "area" ? "지도를 축소하거나 이동해 보세요. 전체 목록에서도 찾을 수 있어요." : "맛집을 등록하면 지도와 목록에 표시돼요."}</p></div>}
+        )) : searchWords.length ? <div className="empty-memos"><strong>일치하는 맛집이 없어요</strong><p>{listScope==="area"?"전체로 바꿔 다른 지역도 찾아보세요.":"음식 종류나 검색어를 바꿔보세요."}</p></div> : <div className="empty-memos"><strong>{listScope === "area" ? "이 지도 범위에 저장한 맛집이 없어요" : "저장한 맛집이 없어요"}</strong><p>{listScope === "area" ? "지도를 축소하거나 이동해 보세요. 전체 목록에서도 찾을 수 있어요." : "맛집을 등록하면 지도와 목록에 표시돼요."}</p></div>}
       </section>
       {editorOpen && (
         <div className="restaurant-editor-overlay" role="dialog" aria-modal="true" aria-label="맛집 등록" inert={screenshotPreview ? true : undefined}>
@@ -5065,6 +5082,33 @@ export default function Home() {
     return saved && validTabs.includes(saved) ? saved : "home";
   });
   const tabRef = useRef<Tab>(tab);
+  const shellRef = useRef<HTMLElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  // Android keyboards can shrink the visual viewport without changing 100dvh.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const shell = shellRef.current;
+    if (!viewport || !shell) return;
+    let frame = 0;
+    const fit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (viewport.scale !== 1) return;
+        shell.style.setProperty("--visible-height", viewport.height + "px");
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.matches("input, textarea, select") && shell.contains(active)) {
+          active.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      });
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport.removeEventListener("resize", fit);
+    };
+  }, []);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const voiceOpenRef = useRef(false);
   const [memos, setMemos] = useState<Memo[]>(sampleMemos);
@@ -5144,7 +5188,10 @@ export default function Home() {
   }, []);
   const navigateTab = (nextTab: Tab) => {
     const currentTab = tabRef.current;
-    if (nextTab === currentTab) return;
+    if (nextTab === currentTab) {
+      contentRef.current?.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
     if (nextTab === "home" && currentTab !== "home") {
       window.history.back();
       return;
@@ -5768,8 +5815,56 @@ export default function Home() {
     ),
   };
   return (
-    <main className="app-shell">
+    <main className="app-shell" ref={shellRef}>
       <style>{`
+        .app-shell {
+          min-height: 0; height: 100vh; height: var(--visible-height, 100dvh);
+          padding: 0; grid-template: minmax(0,1fr) / minmax(0,1fr);
+        }
+        .app-shell .phone-screen {
+          min-height: 0; height: 100%; padding: 0;
+          display: grid; grid-template: minmax(0,1fr) auto / minmax(0,1fr);
+        }
+        .phone-screen .view-content {
+          min-height: 0; overflow: hidden auto; overscroll-behavior-y: contain;
+          padding: max(18px,env(safe-area-inset-top)) 16px 24px;
+          scroll-padding-block: 12px; animation: none;
+        }
+        .phone-screen .bottom-nav {
+          position: static; height: auto; min-height: 62px;
+          padding: 4px 4px max(4px,env(safe-area-inset-bottom));
+          background: var(--nav-background); backdrop-filter: none;
+        }
+        .phone-screen .bottom-nav button {
+          min-height: 54px; font-size: 12px; font-weight: 600;
+          color: #506459; gap: 2px; border-radius: 14px;
+        }
+        .phone-screen .bottom-nav button.active { background: #f3f8f4; color: #16593c; font-weight: 800; }
+        .phone-screen .bottom-nav button span { font-size: 18px; line-height: 22px; }
+        .view-content:has(.restaurant-editor-overlay,.map-picking,.restaurant-capture-preview) { overflow: hidden; }
+        .restaurant-editor-overlay,.voice-overlay,.restaurant-capture-preview { max-height: var(--visible-height,100dvh); overflow-y: auto; overscroll-behavior: contain; }
+        .voice-overlay { z-index: 4000; }
+        .view-content .restaurant-map-card { margin-inline: 0; }
+        .restaurant-map-card:not(.map-picking) .restaurant-map { height: clamp(235px, min(55dvh, 100dvh - 285px), 540px); }
+        .restaurant-toolbar .restaurant-filter { padding-inline: 0; }
+        .restaurant-toolbar .restaurant-filter button small { font-size: 11px; }
+        .restaurant-list-scope input { flex-basis:100%; min-width:0; width:100%; border:1px solid #c5d4c9; border-radius:12px; padding:10px; font-size:14px; background:white; }
+        .restaurant-list .restaurant-list-main,.restaurant-list .restaurant-naver { min-height: 42px; }
+        .work-row-menu > button { width:40px; height:40px; }
+        .work-toolbar input,.work-quick-entry input { font-size: 14px; }
+        .work-quick-entry button,.work-toolbar button { font-size: 12px; }
+        .work-line .work-line-title { font-size: 14px !important; }
+        .work-line-title small { font-size: 11px; }
+        .work-menu-popover { overscroll-behavior:contain; }
+        @media (max-height: 500px) {
+          .phone-screen .bottom-nav { min-height: 44px; padding-top: 0; }
+          .phone-screen .bottom-nav button { min-height: 42px; }
+          .phone-screen .bottom-nav button span { display:none; }
+        }
+        @media (orientation: landscape) and (max-height: 540px) {
+          .app-shell .phone-screen { width: 100%; }
+          .phone-screen .view-content { padding-inline: max(20px,env(safe-area-inset-left)) max(20px,env(safe-area-inset-right)); }
+        }
         .note-tools,.today-notes article,.note-phone{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}
         .note-tools button,.today-notes button,.note-links button,.note-links a{border:0;border-radius:10px;padding:9px;background:#edf5f0;color:#24533e;font-size:13px;overflow-wrap:anywhere}
         .today-notes article button:first-child{min-width:0;flex:1;display:grid;text-align:left;gap:4px}
@@ -5782,7 +5877,7 @@ export default function Home() {
         .view-content aside button{padding:7px;border-radius:8px;background:#fff;margin-top:6px;color:#65320e}
       `}</style>
       <section className="phone-screen">
-        <div className="view-content" key={tab}>
+        <div className="view-content" key={tab} ref={contentRef}>
           {draftNotice && <aside role="status" style={{background:"#fff1d8",color:"#713610",fontSize:13,padding:10}}>{draftNotice} <button onClick={()=>setDraftNotice("")}>확인</button></aside>}
           {(problem || external || (!dismissed && used >= 4096)) && (
             <aside role="alert" style={{position:"sticky",top:0,zIndex:65,padding:12,fontSize:13,lineHeight:1.5,borderRadius:14,background:"#fff1d8",color:"#713610",border:"1px solid #daa760"}}>
@@ -5802,6 +5897,7 @@ export default function Home() {
         <nav className="bottom-nav" aria-label="주요 메뉴">
           {menuItems.map((item) => (
             <button
+              aria-current={tab === item.id ? "page" : undefined}
               className={tab === item.id ? "active" : ""}
               onClick={() => navigateTab(item.id)}
               key={item.id}
